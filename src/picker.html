@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <title>Выбор экрана — Echo</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #09090b;
+      color: #f4f4f5;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      user-select: none;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 16px 20px 12px;
+      border-bottom: 1px solid #27272a;
+    }
+    h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 600;
+    }
+    .tabs {
+      display: inline-flex;
+      gap: 4px;
+      background: #141315;
+      border: 1px solid #28282b;
+      border-radius: 999px;
+      padding: 3px;
+    }
+    .tab {
+      border: 0;
+      background: transparent;
+      color: #a1a1aa;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 6px 14px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .tab.active {
+      background: #f4f4f5;
+      color: #09090b;
+    }
+    main {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 20px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+      gap: 12px;
+    }
+    .card {
+      background: #141315;
+      border: 1.5px solid #28282b;
+      border-radius: 14px;
+      padding: 8px;
+      cursor: pointer;
+      transition: border-color 120ms ease, background 120ms ease;
+      text-align: left;
+      color: inherit;
+    }
+    .card:hover {
+      border-color: #52525b;
+      background: #1c1b1e;
+    }
+    .card.selected {
+      border-color: #34d399;
+      background: #10241d;
+    }
+    .thumb {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      object-fit: contain;
+      background: #000;
+      border-radius: 8px;
+      display: block;
+    }
+    .meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 8px;
+      padding: 0 2px;
+    }
+    .meta img {
+      width: 16px;
+      height: 16px;
+      flex: none;
+    }
+    .name {
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 20px;
+      border-top: 1px solid #27272a;
+      background: #0c0c0e;
+    }
+    label.audio {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      color: #d4d4d8;
+      cursor: pointer;
+    }
+    label.audio input {
+      accent-color: #34d399;
+      width: 16px;
+      height: 16px;
+    }
+    .actions {
+      display: flex;
+      gap: 8px;
+    }
+    button.btn {
+      border: 1px solid #28282b;
+      border-radius: 999px;
+      padding: 8px 18px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.cancel {
+      background: #18181b;
+      color: #e4e4e7;
+    }
+    button.cancel:hover { background: #27272a; }
+    button.share {
+      background: #f4f4f5;
+      color: #09090b;
+      border-color: #f4f4f5;
+    }
+    button.share:hover { background: #e4e4e7; }
+    button.share:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Демонстрация экрана</h1>
+    <div class="tabs">
+      <button type="button" class="tab active" data-tab="screen">Экраны</button>
+      <button type="button" class="tab" data-tab="window">Окна</button>
+    </div>
+  </header>
+  <main>
+    <div id="grid" class="grid"></div>
+  </main>
+  <footer>
+    <label class="audio">
+      <input id="withAudio" type="checkbox" checked />
+      Передавать звук системы
+    </label>
+    <div class="actions">
+      <button type="button" class="btn cancel" id="cancelBtn">Отмена</button>
+      <button type="button" class="btn share" id="shareBtn" disabled>Поделиться</button>
+    </div>
+  </footer>
+  <script>
+    let allSources = [];
+    let activeTab = 'screen';
+    let selectedId = null;
+
+    const grid = document.getElementById('grid');
+    const shareBtn = document.getElementById('shareBtn');
+    const cancelBtn = document.getElementById('cancelBtn');
+    const withAudio = document.getElementById('withAudio');
+
+    function render() {
+      const items = allSources.filter((s) => s.kind === activeTab);
+      grid.innerHTML = '';
+      for (const item of items) {
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.className = 'card' + (item.id === selectedId ? ' selected' : '');
+        card.innerHTML = `
+          <img class="thumb" src="${item.thumbnail}" alt="" />
+          <div class="meta">
+            ${item.appIcon ? `<img src="${item.appIcon}" alt="" />` : ''}
+            <span class="name"></span>
+          </div>
+        `;
+        card.querySelector('.name').textContent = item.name;
+        card.addEventListener('click', () => {
+          selectedId = item.id;
+          shareBtn.disabled = false;
+          render();
+        });
+        card.addEventListener('dblclick', () => {
+          window.echoPicker.select(item.id, withAudio.checked);
+        });
+        grid.appendChild(card);
+      }
+    }
+
+    document.querySelectorAll('.tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeTab = btn.dataset.tab;
+        document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b === btn));
+        render();
+      });
+    });
+
+    shareBtn.addEventListener('click', () => {
+      if (selectedId) window.echoPicker.select(selectedId, withAudio.checked);
+    });
+    cancelBtn.addEventListener('click', () => window.echoPicker.cancel());
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') window.echoPicker.cancel();
+    });
+
+    window.echoPicker.onSources((sources) => {
+      allSources = sources;
+      const firstScreen = sources.find((s) => s.kind === 'screen') || sources[0];
+      if (firstScreen) {
+        activeTab = firstScreen.kind;
+        selectedId = firstScreen.id;
+        shareBtn.disabled = false;
+      }
+      render();
+    });
+  </script>
+</body>
+</html>
