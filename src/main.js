@@ -337,10 +337,10 @@ function registerGlobalShortcuts() {
   return shortcutStatuses;
 }
 
-function openShortcutsWindow() {
+function openSettingsModal(tab = 'general') {
   showMainWindow();
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('desktop:open-hotkeys-modal');
+    mainWindow.webContents.send('desktop:open-settings-modal', tab);
   }
 }
 
@@ -380,8 +380,8 @@ ipcMain.handle('updater:check', async () => {
 
 ipcMain.handle('desktop:get-update-state', () => updateState);
 
-ipcMain.on('desktop:open-shortcuts', () => {
-  openShortcutsWindow();
+ipcMain.on('desktop:open-settings', () => {
+  openSettingsModal('general');
 });
 
 ipcMain.on('desktop:update-action', () => {
@@ -411,8 +411,8 @@ function updateTrayMenu() {
       click: () => showMainWindow(),
     },
     {
-      label: 'Горячие клавиши…',
-      click: () => openShortcutsWindow(),
+      label: 'Настройки и хоткеи…',
+      click: () => openSettingsModal('hotkeys'),
     },
     {
       label: `Проверить обновления (v${app.getVersion()})…`,
@@ -643,9 +643,9 @@ function createMainWindow(startHidden) {
       label: 'Echo',
       submenu: [
         {
-          label: 'Горячие клавиши…',
-          accelerator: 'CommandOrControl+,',
-          click: () => openShortcutsWindow(),
+          label: 'Настройки…',
+          accelerator: 'CommandOrControl+K',
+          click: () => openSettingsModal('general'),
         },
         {
           label: 'Проверить обновления…',

@@ -1,7 +1,7 @@
 {
   "name": "echo-desktop",
   "productName": "Echo",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Echo — десктопное приложение для голосовых и видеокомнат",
   "main": "src/main.js",
   "scripts": {
