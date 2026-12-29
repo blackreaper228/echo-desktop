@@ -12,12 +12,13 @@
       color: #f4f4f5;
       display: flex;
       flex-direction: column;
-      min-height: 100vh;
+      height: 100vh;
       user-select: none;
     }
     header {
-      padding: 20px 24px 14px;
+      padding: 18px 24px 14px;
       border-bottom: 1px solid #27272a;
+      flex: none;
     }
     h1 {
       margin: 0 0 6px;
@@ -32,17 +33,55 @@
     }
     main {
       flex: 1;
-      padding: 18px 24px;
+      overflow-y: auto;
+      padding: 18px 24px 22px;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 10px;
+    }
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 10px;
+      margin-bottom: 2px;
+    }
+    .section-head:first-child { margin-top: 0; }
+    .section-title {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #71717a;
+    }
+    .scope-toggle {
+      display: inline-flex;
+      background: #141315;
+      border: 1px solid #28282b;
+      border-radius: 999px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .scope-btn {
+      border: 0;
+      background: transparent;
+      color: #a1a1aa;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .scope-btn.active {
+      background: #f4f4f5;
+      color: #09090b;
     }
     .row {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 16px;
-      padding: 14px 16px;
+      padding: 12px 14px;
       border-radius: 14px;
       background: #141315;
       border: 1px solid #28282b;
@@ -57,12 +96,12 @@
       color: #f4f4f5;
     }
     .desc {
-      margin-top: 3px;
+      margin-top: 2px;
       font-size: 12px;
       color: #a1a1aa;
     }
     .status {
-      margin-top: 5px;
+      margin-top: 4px;
       font-size: 11px;
     }
     .status.ok { color: #34d399; }
@@ -130,15 +169,16 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 14px 24px;
+      padding: 12px 24px;
       border-top: 1px solid #27272a;
       background: #0c0c0e;
+      flex: none;
     }
     .btn {
       border: 1px solid #28282b;
       border-radius: 999px;
-      padding: 8px 18px;
-      font-size: 13px;
+      padding: 8px 16px;
+      font-size: 12px;
       font-weight: 600;
       cursor: pointer;
     }
@@ -162,7 +202,7 @@
 <body>
   <header>
     <h1>Глобальные горячие клавиши</h1>
-    <p>Работают в любом приложении и в играх, даже когда Echo свёрнут в трей. Нажмите на поле, чтобы записать свою комбинацию (Esc — отмена).</p>
+    <p>Работают в любом приложении и в играх, даже когда Echo свёрнут. Нажмите на поле, чтобы записать комбинацию (Esc — отмена).</p>
   </header>
   <main id="list"></main>
   <footer>
@@ -170,17 +210,23 @@
       <button type="button" class="btn btn-ghost" id="resetBtn">Сбросить</button>
       <button type="button" class="btn btn-ghost" id="updateBtn">Проверить обновления</button>
     </div>
-    <span class="hint" id="updateHint">Сохраняется автоматически</span>
+    <span class="hint" id="updateHint">Echo</span>
     <button type="button" class="btn btn-primary" id="closeBtn">Готово</button>
   </footer>
 
   <script>
-    const ACTIONS = [
+    const CALL_ACTIONS = [
       { id: 'toggleMic', title: 'Микрофон', desc: 'Включить или выключить микрофон в комнате' },
       { id: 'toggleDeafen', title: 'Звук (заглушить всех)', desc: 'Включить или выключить звук комнаты' },
       { id: 'saveClip', title: 'Сохранить клип', desc: 'Сохранить последний момент трансляции' },
       { id: 'toggleWindow', title: 'Показать / скрыть Echo', desc: 'Развернуть окно или свернуть в трей' },
     ];
+
+    const SOUNDPAD_ACTIONS = [1, 2, 3, 4, 5, 6].map((n) => ({
+      id: `soundpad_${n}`,
+      title: `Саундпад · Слот ${n}`,
+      desc: `Воспроизвести звук из слота №${n} прямо в комнату`,
+    }));
 
     const MODIFIER_CODES = new Set([
       'ControlLeft', 'ControlRight', 'ShiftLeft', 'ShiftRight',
@@ -232,10 +278,11 @@
       return accel
         .replace(/CommandOrControl/g, 'Ctrl')
         .replace(/Super/g, 'Win')
+        .replace(/num([0-9])/g, 'Num $1')
         .replace(/\+/g, ' + ');
     }
 
-    let state = { shortcuts: {}, statuses: {} };
+    let state = { shortcuts: {}, statuses: {}, soundpadScope: 'personal' };
     let recordingId = null;
     const listEl = document.getElementById('list');
 
@@ -247,62 +294,89 @@
       }
     }
 
+    function renderRow(action) {
+      const accel = state.shortcuts[action.id] || '';
+      const status = state.statuses[action.id];
+      const isRec = recordingId === action.id;
+
+      const row = document.createElement('div');
+      row.className = 'row';
+
+      const info = document.createElement('div');
+      info.className = 'info';
+      info.innerHTML = `<div class="title">${action.title}</div><div class="desc">${action.desc}</div>`;
+      if (accel && status) {
+        const st = document.createElement('div');
+        st.className = 'status ' + (status.ok ? 'ok' : 'err');
+        st.textContent = status.ok ? 'Активен глобально' : (status.error || 'Комбинация занята другой программой');
+        info.appendChild(st);
+      }
+
+      const controls = document.createElement('div');
+      controls.className = 'controls';
+
+      const keyBtn = document.createElement('button');
+      keyBtn.type = 'button';
+      keyBtn.className = 'key-btn' + (isRec ? ' recording' : (!accel ? ' empty' : ''));
+      keyBtn.textContent = isRec ? 'Нажмите клавиши…' : formatDisplay(accel);
+      keyBtn.addEventListener('click', () => {
+        if (recordingId === action.id) {
+          stopRecording();
+          return;
+        }
+        recordingId = action.id;
+        window.echoShortcuts.setRecording(true);
+        render();
+      });
+
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'clear-btn';
+      clearBtn.title = 'Очистить шорткат';
+      clearBtn.textContent = '×';
+      clearBtn.disabled = !accel;
+      clearBtn.addEventListener('click', async () => {
+        if (recordingId === action.id) stopRecording();
+        const next = { ...state.shortcuts, [action.id]: '' };
+        state = await window.echoShortcuts.save({ shortcuts: next });
+        render();
+      });
+
+      controls.appendChild(keyBtn);
+      controls.appendChild(clearBtn);
+      row.appendChild(info);
+      row.appendChild(controls);
+      return row;
+    }
+
     function render() {
       listEl.innerHTML = '';
-      for (const action of ACTIONS) {
-        const accel = state.shortcuts[action.id] || '';
-        const status = state.statuses[action.id];
-        const isRec = recordingId === action.id;
 
-        const row = document.createElement('div');
-        row.className = 'row';
+      const head1 = document.createElement('div');
+      head1.className = 'section-head';
+      head1.innerHTML = '<span class="section-title">Звонок и окно</span>';
+      listEl.appendChild(head1);
+      for (const action of CALL_ACTIONS) listEl.appendChild(renderRow(action));
 
-        const info = document.createElement('div');
-        info.className = 'info';
-        info.innerHTML = `<div class="title">${action.title}</div><div class="desc">${action.desc}</div>`;
-        if (accel && status) {
-          const st = document.createElement('div');
-          st.className = 'status ' + (status.ok ? 'ok' : 'err');
-          st.textContent = status.ok ? 'Активен глобально' : (status.error || 'Комбинация занята другой программой');
-          info.appendChild(st);
-        }
-
-        const controls = document.createElement('div');
-        controls.className = 'controls';
-
-        const keyBtn = document.createElement('button');
-        keyBtn.type = 'button';
-        keyBtn.className = 'key-btn' + (isRec ? ' recording' : (!accel ? ' empty' : ''));
-        keyBtn.textContent = isRec ? 'Нажмите клавиши…' : formatDisplay(accel);
-        keyBtn.addEventListener('click', () => {
-          if (recordingId === action.id) {
-            stopRecording();
-            return;
-          }
-          recordingId = action.id;
-          window.echoShortcuts.setRecording(true);
+      const head2 = document.createElement('div');
+      head2.className = 'section-head';
+      head2.innerHTML = `
+        <span class="section-title">Саундпад (слоты 1–6)</span>
+        <div class="scope-toggle" role="group" aria-label="Раздел саундпада">
+          <button type="button" class="scope-btn ${state.soundpadScope !== 'room' ? 'active' : ''}" data-scope="personal">Личный</button>
+          <button type="button" class="scope-btn ${state.soundpadScope === 'room' ? 'active' : ''}" data-scope="room">Комната</button>
+        </div>
+      `;
+      head2.querySelectorAll('.scope-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const nextScope = btn.dataset.scope;
+          if (nextScope === state.soundpadScope) return;
+          state = await window.echoShortcuts.save({ soundpadScope: nextScope });
           render();
         });
-
-        const clearBtn = document.createElement('button');
-        clearBtn.type = 'button';
-        clearBtn.className = 'clear-btn';
-        clearBtn.title = 'Очистить шорткат';
-        clearBtn.textContent = '×';
-        clearBtn.disabled = !accel;
-        clearBtn.addEventListener('click', async () => {
-          if (recordingId === action.id) stopRecording();
-          const next = { ...state.shortcuts, [action.id]: '' };
-          state = await window.echoShortcuts.save(next);
-          render();
-        });
-
-        controls.appendChild(keyBtn);
-        controls.appendChild(clearBtn);
-        row.appendChild(info);
-        row.appendChild(controls);
-        listEl.appendChild(row);
-      }
+      });
+      listEl.appendChild(head2);
+      for (const action of SOUNDPAD_ACTIONS) listEl.appendChild(renderRow(action));
     }
 
     window.addEventListener('keydown', async (event) => {
@@ -330,14 +404,13 @@
       const targetId = recordingId;
       recordingId = null;
 
-      // Clear duplicate binding if another action used the same accelerator
       const next = { ...state.shortcuts };
       for (const [k, v] of Object.entries(next)) {
         if (k !== targetId && v === accel) next[k] = '';
       }
       next[targetId] = accel;
 
-      state = await window.echoShortcuts.save(next);
+      state = await window.echoShortcuts.save({ shortcuts: next });
       window.echoShortcuts.setRecording(false);
       render();
     }, true);
@@ -351,10 +424,6 @@
     document.getElementById('closeBtn').addEventListener('click', () => {
       stopRecording();
       window.close();
-    });
-
-    window.addEventListener('beforeunload', () => {
-      if (recordingId) window.echoShortcuts.setRecording(false);
     });
 
     const updateBtn = document.getElementById('updateBtn');
@@ -374,6 +443,10 @@
 
     window.echoShortcuts.onUpdateStatus((payload) => {
       if (payload?.text) updateHint.textContent = payload.text;
+    });
+
+    window.addEventListener('beforeunload', () => {
+      if (recordingId) window.echoShortcuts.setRecording(false);
     });
 
     window.echoShortcuts.getState().then((initial) => {

@@ -24,6 +24,12 @@ const DEFAULT_SHORTCUTS = {
   toggleDeafen: 'Control+Shift+V',
   saveClip: 'Control+Shift+C',
   toggleWindow: '',
+  soundpad_1: '',
+  soundpad_2: '',
+  soundpad_3: '',
+  soundpad_4: '',
+  soundpad_5: '',
+  soundpad_6: '',
 };
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -38,131 +44,7 @@ let pendingPickerResolve = null;
 let shortcutStatuses = {};
 let isCheckingUpdate = false;
 let manualUpdateCheck = false;
-
-function broadcastUpdateStatus(text) {
-  if (tray) tray.setToolTip(text ? `Echo — ${text}` : 'Echo');
-  if (shortcutsWindow && !shortcutsWindow.isDestroyed()) {
-    shortcutsWindow.webContents.send('updater:status', { text });
-  }
-}
-
-function setupAutoUpdater() {
-  autoUpdater.autoDownload = false;
-  autoUpdater.autoInstallOnAppQuit = true;
-
-  autoUpdater.on('checking-for-update', () => {
-    broadcastUpdateStatus('Проверяем обновления…');
-  });
-
-  autoUpdater.on('update-available', async (info) => {
-    isCheckingUpdate = false;
-    broadcastUpdateStatus(`Доступна версия v${info.version}`);
-    const parent = (shortcutsWindow && !shortcutsWindow.isDestroyed() ? shortcutsWindow : mainWindow) || undefined;
-    const { response } = await dialog.showMessageBox(parent, {
-      type: 'info',
-      title: 'Доступно обновление Echo',
-      message: `Вышла новая версия Echo v${info.version}`,
-      detail: `Текущая версия: v${app.getVersion()}. Скачать и установить обновление сейчас?`,
-      buttons: ['Скачать и установить', 'Позже'],
-      defaultId: 0,
-      cancelId: 1,
-    });
-    if (response === 0) {
-      broadcastUpdateStatus(`Скачиваем v${info.version}…`);
-      void autoUpdater.downloadUpdate().catch((err) => {
-        broadcastUpdateStatus(`Echo v${app.getVersion()}`);
-        void dialog.showMessageBox(parent, {
-          type: 'error',
-          title: 'Ошибка загрузки обновления',
-          message: 'Не удалось скачать обновление.',
-          detail: String(err?.message || err),
-        });
-      });
-    } else {
-      broadcastUpdateStatus(`Echo v${app.getVersion()}`);
-    }
-  });
-
-  autoUpdater.on('update-not-available', () => {
-    isCheckingUpdate = false;
-    broadcastUpdateStatus(`Echo v${app.getVersion()} (актуальна)`);
-    if (manualUpdateCheck) {
-      manualUpdateCheck = false;
-      const parent = (shortcutsWindow && !shortcutsWindow.isDestroyed() ? shortcutsWindow : mainWindow) || undefined;
-      void dialog.showMessageBox(parent, {
-        type: 'info',
-        title: 'Обновлений нет',
-        message: `У вас установлена последняя версия Echo (v${app.getVersion()})`,
-        detail: 'Изменения веб-интерфейса комнаты прилетают автоматически при перезагрузке.',
-      });
-    }
-  });
-
-  autoUpdater.on('download-progress', (progress) => {
-    const pct = Math.round(progress.percent || 0);
-    broadcastUpdateStatus(`Загрузка обновления: ${pct}%`);
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.setProgressBar(Math.min(1, Math.max(0, pct / 100)));
-    }
-  });
-
-  autoUpdater.on('update-downloaded', async (info) => {
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setProgressBar(-1);
-    broadcastUpdateStatus(`Версия v${info.version} готова к установке`);
-    const parent = (shortcutsWindow && !shortcutsWindow.isDestroyed() ? shortcutsWindow : mainWindow) || undefined;
-    const { response } = await dialog.showMessageBox(parent, {
-      type: 'info',
-      title: 'Обновление готово',
-      message: `Echo v${info.version} загружен`,
-      detail: 'Перезапустить приложение, чтобы установить обновление прямо сейчас?',
-      buttons: ['Перезапустить и установить', 'При следующем выходе'],
-      defaultId: 0,
-      cancelId: 1,
-    });
-    if (response === 0) {
-      isQuitting = true;
-      autoUpdater.quitAndInstall(false, true);
-    }
-  });
-
-  autoUpdater.on('error', (err) => {
-    isCheckingUpdate = false;
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setProgressBar(-1);
-    broadcastUpdateStatus(`Echo v${app.getVersion()}`);
-    if (manualUpdateCheck) {
-      manualUpdateCheck = false;
-      const parent = (shortcutsWindow && !shortcutsWindow.isDestroyed() ? shortcutsWindow : mainWindow) || undefined;
-      void dialog.showMessageBox(parent, {
-        type: 'error',
-        title: 'Не удалось проверить обновления',
-        message: 'Ошибка при проверке обновлений.',
-        detail: String(err?.message || err),
-      });
-    }
-  });
-}
-
-async function checkForUpdates(manual = false) {
-  if (!app.isPackaged) {
-    if (manual) {
-      const parent = (shortcutsWindow && !shortcutsWindow.isDestroyed() ? shortcutsWindow : mainWindow) || undefined;
-      await dialog.showMessageBox(parent, {
-        type: 'info',
-        title: 'Режим разработки',
-        message: 'Поиск обновлений работает в установленном .exe приложении.',
-      });
-    }
-    return;
-  }
-  if (isCheckingUpdate) return;
-  isCheckingUpdate = true;
-  manualUpdateCheck = manual;
-  try {
-    await autoUpdater.checkForUpdates();
-  } catch {
-    isCheckingUpdate = false;
-  }
-}
+let updateState = { phase: 'idle', version: null, percent: 0 };
 
 function getSettingsPath() {
   return path.join(app.getPath('userData'), 'settings.json');
@@ -175,6 +57,7 @@ function loadSettings() {
     return {
       openAtLogin: false,
       startMinimized: false,
+      soundpadScope: parsed.soundpadScope === 'room' ? 'room' : 'personal',
       ...parsed,
       shortcuts: {
         ...DEFAULT_SHORTCUTS,
@@ -185,6 +68,7 @@ function loadSettings() {
     return {
       openAtLogin: false,
       startMinimized: false,
+      soundpadScope: 'personal',
       shortcuts: { ...DEFAULT_SHORTCUTS },
     };
   }
@@ -227,6 +111,138 @@ function showMainWindow() {
   mainWindow.focus();
 }
 
+function setUpdateState(next, statusText) {
+  updateState = { ...updateState, ...next };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('desktop:update-state', updateState);
+  }
+  if (tray) tray.setToolTip(statusText ? `Echo — ${statusText}` : 'Echo');
+  if (shortcutsWindow && !shortcutsWindow.isDestroyed() && statusText) {
+    shortcutsWindow.webContents.send('updater:status', { text: statusText });
+  }
+}
+
+function setupAutoUpdater() {
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  autoUpdater.on('checking-for-update', () => {
+    setUpdateState({ phase: 'checking' }, 'Проверяем обновления…');
+  });
+
+  autoUpdater.on('update-available', (info) => {
+    isCheckingUpdate = false;
+    setUpdateState(
+      { phase: 'available', version: info.version, percent: 0 },
+      `Доступно обновление v${info.version}`
+    );
+    if (manualUpdateCheck) {
+      manualUpdateCheck = false;
+      const parent = (shortcutsWindow && !shortcutsWindow.isDestroyed() ? shortcutsWindow : mainWindow) || undefined;
+      void dialog.showMessageBox(parent, {
+        type: 'info',
+        title: 'Доступно обновление Echo',
+        message: `Вышла новая версия Echo v${info.version}`,
+        detail: `Текущая версия: v${app.getVersion()}. Нажмите «Скачать» или белую кнопку обновления в правом верхнем углу.`,
+        buttons: ['Скачать сейчас', 'Позже'],
+        defaultId: 0,
+        cancelId: 1,
+      }).then(({ response }) => {
+        if (response === 0) startDownloadUpdate();
+      });
+    }
+  });
+
+  autoUpdater.on('update-not-available', () => {
+    isCheckingUpdate = false;
+    setUpdateState({ phase: 'up-to-date', version: null, percent: 0 }, `Echo v${app.getVersion()} (актуальна)`);
+    if (manualUpdateCheck) {
+      manualUpdateCheck = false;
+      const parent = (shortcutsWindow && !shortcutsWindow.isDestroyed() ? shortcutsWindow : mainWindow) || undefined;
+      void dialog.showMessageBox(parent, {
+        type: 'info',
+        title: 'Обновлений нет',
+        message: `У вас установлена последняя версия Echo (v${app.getVersion()})`,
+        detail: 'Изменения веб-интерфейса комнаты прилетают автоматически при перезагрузке.',
+      });
+    }
+  });
+
+  autoUpdater.on('download-progress', (progress) => {
+    const pct = Math.round(progress.percent || 0);
+    setUpdateState({ phase: 'downloading', percent: pct }, `Загрузка обновления: ${pct}%`);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setProgressBar(Math.min(1, Math.max(0, pct / 100)));
+    }
+  });
+
+  autoUpdater.on('update-downloaded', (info) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setProgressBar(-1);
+    setUpdateState(
+      { phase: 'downloaded', version: info.version, percent: 100 },
+      `Echo v${info.version} готов к установке`
+    );
+  });
+
+  autoUpdater.on('error', (err) => {
+    isCheckingUpdate = false;
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setProgressBar(-1);
+    setUpdateState({ phase: 'idle', percent: 0 }, `Echo v${app.getVersion()}`);
+    if (manualUpdateCheck) {
+      manualUpdateCheck = false;
+      const parent = (shortcutsWindow && !shortcutsWindow.isDestroyed() ? shortcutsWindow : mainWindow) || undefined;
+      void dialog.showMessageBox(parent, {
+        type: 'error',
+        title: 'Не удалось проверить обновления',
+        message: 'Ошибка при проверке обновлений.',
+        detail: String(err?.message || err),
+      });
+    }
+  });
+}
+
+function startDownloadUpdate() {
+  if (updateState.phase !== 'available') return;
+  setUpdateState({ phase: 'downloading', percent: 0 }, `Скачиваем v${updateState.version || ''}…`);
+  void autoUpdater.downloadUpdate().catch((err) => {
+    setUpdateState({ phase: 'available', percent: 0 }, `Echo v${app.getVersion()}`);
+    const parent = (shortcutsWindow && !shortcutsWindow.isDestroyed() ? shortcutsWindow : mainWindow) || undefined;
+    void dialog.showMessageBox(parent, {
+      type: 'error',
+      title: 'Ошибка загрузки обновления',
+      message: 'Не удалось скачать обновление.',
+      detail: String(err?.message || err),
+    });
+  });
+}
+
+async function checkForUpdates(manual = false) {
+  if (!app.isPackaged) {
+    if (manual) {
+      const parent = (shortcutsWindow && !shortcutsWindow.isDestroyed() ? shortcutsWindow : mainWindow) || undefined;
+      await dialog.showMessageBox(parent, {
+        type: 'info',
+        title: 'Режим разработки',
+        message: 'Поиск обновлений работает в установленном .exe приложении.',
+      });
+    }
+    return;
+  }
+  if (isCheckingUpdate || updateState.phase === 'downloading') return;
+  if (updateState.phase === 'downloaded') {
+    isQuitting = true;
+    autoUpdater.quitAndInstall(false, true);
+    return;
+  }
+  isCheckingUpdate = true;
+  manualUpdateCheck = manual;
+  try {
+    await autoUpdater.checkForUpdates();
+  } catch {
+    isCheckingUpdate = false;
+  }
+}
+
 function triggerEchoButton(shortcutKey) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const script = `(() => {
@@ -236,6 +252,45 @@ function triggerEchoButton(shortcutKey) {
       return true;
     }
     return false;
+  })();`;
+  void mainWindow.webContents.executeJavaScript(script, true).catch(() => undefined);
+}
+
+function triggerSoundpadSlot(slotNumber, scope) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const safeScope = scope === 'room' ? 'room' : 'personal';
+  const script = `(async () => {
+    const trigger = document.querySelector('button[aria-label="Саундпад"]');
+    if (!trigger || trigger.disabled) return false;
+    const wasOpen = trigger.getAttribute('data-state') === 'open';
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    if (!wasOpen) trigger.click();
+
+    let grid = null;
+    for (let i = 0; i < 15; i++) {
+      grid = document.getElementById('echo-soundpad-slots');
+      if (grid) break;
+      await wait(20);
+    }
+    if (!grid) return false;
+
+    const tab = document.getElementById('echo-soundpad-tab-${safeScope}');
+    if (tab && tab.getAttribute('aria-selected') !== 'true') {
+      tab.click();
+      await wait(120);
+    }
+
+    const buttons = grid.querySelectorAll('button');
+    const target = buttons[${slotNumber - 1}];
+    if (target && target.dataset.empty !== 'true' && !target.disabled) {
+      target.click();
+    }
+
+    if (!wasOpen) {
+      await wait(40);
+      if (trigger.getAttribute('data-state') === 'open') trigger.click();
+    }
+    return true;
   })();`;
   void mainWindow.webContents.executeJavaScript(script, true).catch(() => undefined);
 }
@@ -254,6 +309,10 @@ function runAction(actionId) {
     } else {
       showMainWindow();
     }
+  } else if (/^soundpad_([1-6])$/.test(actionId)) {
+    const slotNum = Number(actionId.split('_')[1]);
+    const { soundpadScope } = loadSettings();
+    triggerSoundpadSlot(slotNum, soundpadScope);
   }
 }
 
@@ -285,10 +344,10 @@ function openShortcutsWindow() {
   }
 
   shortcutsWindow = new BrowserWindow({
-    width: 620,
-    height: 520,
-    minWidth: 520,
-    minHeight: 440,
+    width: 650,
+    height: 680,
+    minWidth: 540,
+    minHeight: 500,
     parent: mainWindow && mainWindow.isVisible() ? mainWindow : undefined,
     backgroundColor: '#09090b',
     title: 'Горячие клавиши — Echo',
@@ -315,36 +374,52 @@ function openShortcutsWindow() {
 }
 
 ipcMain.handle('shortcuts:get', () => {
-  const { shortcuts } = loadSettings();
-  return { shortcuts, statuses: shortcutStatuses };
+  const { shortcuts, soundpadScope } = loadSettings();
+  return { shortcuts, soundpadScope, statuses: shortcutStatuses };
 });
 
-ipcMain.handle('shortcuts:save', (_event, nextShortcuts) => {
+ipcMain.handle('shortcuts:save', (_event, payload) => {
   const current = loadSettings();
-  const merged = {
-    ...DEFAULT_SHORTCUTS,
-    ...(current.shortcuts || {}),
-    ...(nextShortcuts || {}),
-  };
-  saveSettings({ ...current, shortcuts: merged });
+  const nextShortcuts = payload?.shortcuts
+    ? { ...DEFAULT_SHORTCUTS, ...(current.shortcuts || {}), ...payload.shortcuts }
+    : current.shortcuts;
+  const nextScope = payload?.soundpadScope
+    ? (payload.soundpadScope === 'room' ? 'room' : 'personal')
+    : current.soundpadScope;
+  saveSettings({ ...current, shortcuts: nextShortcuts, soundpadScope: nextScope });
   isRecordingShortcuts = false;
   const statuses = registerGlobalShortcuts();
-  return { shortcuts: merged, statuses };
+  return { shortcuts: nextShortcuts, soundpadScope: nextScope, statuses };
 });
 
 ipcMain.handle('shortcuts:reset', () => {
   const current = loadSettings();
   const shortcuts = { ...DEFAULT_SHORTCUTS };
-  saveSettings({ ...current, shortcuts });
+  saveSettings({ ...current, shortcuts, soundpadScope: 'personal' });
   isRecordingShortcuts = false;
   const statuses = registerGlobalShortcuts();
-  return { shortcuts, statuses };
+  return { shortcuts, soundpadScope: 'personal', statuses };
 });
 
 ipcMain.handle('app:version', () => app.getVersion());
 
 ipcMain.handle('updater:check', async () => {
   await checkForUpdates(true);
+});
+
+ipcMain.handle('desktop:get-update-state', () => updateState);
+
+ipcMain.on('desktop:open-shortcuts', () => {
+  openShortcutsWindow();
+});
+
+ipcMain.on('desktop:update-action', () => {
+  if (updateState.phase === 'available') {
+    startDownloadUpdate();
+  } else if (updateState.phase === 'downloaded') {
+    isQuitting = true;
+    autoUpdater.quitAndInstall(false, true);
+  }
 });
 
 ipcMain.on('shortcuts:recording', (_event, active) => {
@@ -585,13 +660,13 @@ function createMainWindow(startHidden) {
     autoHideMenuBar: true,
     webPreferences: {
       partition: SESSION_PARTITION,
+      preload: path.join(__dirname, 'main-preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
     },
   });
 
-  // Minimal Alt-accessible menu so shortcuts settings are also reachable via Alt or Ctrl+,
   const appMenu = Menu.buildFromTemplate([
     {
       label: 'Echo',
@@ -679,7 +754,9 @@ if (!gotLock) {
     createMainWindow(launchedHidden);
     registerGlobalShortcuts();
     setupAutoUpdater();
-    setTimeout(() => void checkForUpdates(false), 8000);
+    setTimeout(() => void checkForUpdates(false), 6000);
+    // Also re-check quietly every 30 minutes
+    setInterval(() => void checkForUpdates(false), 30 * 60 * 1000);
   });
 
   app.on('before-quit', () => {
