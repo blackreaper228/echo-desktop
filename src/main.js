@@ -115,11 +115,9 @@ function setUpdateState(next, statusText) {
   updateState = { ...updateState, ...next };
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('desktop:update-state', updateState);
+    if (statusText) mainWindow.webContents.send('updater:status', { text: statusText });
   }
   if (tray) tray.setToolTip(statusText ? `Echo — ${statusText}` : 'Echo');
-  if (shortcutsWindow && !shortcutsWindow.isDestroyed() && statusText) {
-    shortcutsWindow.webContents.send('updater:status', { text: statusText });
-  }
 }
 
 function setupAutoUpdater() {
@@ -245,8 +243,11 @@ async function checkForUpdates(manual = false) {
 
 function triggerEchoButton(shortcutKey) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  const labelMatch = shortcutKey === 'M' ? 'микрофон' : shortcutKey === 'V' ? 'звук' : 'клип';
   const script = `(() => {
-    const btn = document.querySelector('button[aria-keyshortcuts="${shortcutKey}"]');
+    const btn = document.querySelector('button[data-echo-action="${shortcutKey}"]')
+      || document.querySelector('button[aria-keyshortcuts="${shortcutKey}"]')
+      || document.querySelector('button[aria-label*="${labelMatch}" i]');
     if (btn && !btn.disabled) {
       btn.click();
       return true;
@@ -337,40 +338,10 @@ function registerGlobalShortcuts() {
 }
 
 function openShortcutsWindow() {
-  if (shortcutsWindow && !shortcutsWindow.isDestroyed()) {
-    shortcutsWindow.show();
-    shortcutsWindow.focus();
-    return;
+  showMainWindow();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('desktop:open-hotkeys-modal');
   }
-
-  shortcutsWindow = new BrowserWindow({
-    width: 650,
-    height: 680,
-    minWidth: 540,
-    minHeight: 500,
-    parent: mainWindow && mainWindow.isVisible() ? mainWindow : undefined,
-    backgroundColor: '#09090b',
-    title: 'Горячие клавиши — Echo',
-    icon: getAppIconPath(),
-    autoHideMenuBar: true,
-    resizable: true,
-    webPreferences: {
-      preload: path.join(__dirname, 'shortcuts-preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  });
-
-  shortcutsWindow.setMenuBarVisibility(false);
-  shortcutsWindow.on('closed', () => {
-    shortcutsWindow = null;
-    if (isRecordingShortcuts) {
-      isRecordingShortcuts = false;
-      registerGlobalShortcuts();
-    }
-  });
-
-  void shortcutsWindow.loadFile(path.join(__dirname, 'shortcuts.html'));
 }
 
 ipcMain.handle('shortcuts:get', () => {
