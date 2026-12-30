@@ -68,16 +68,20 @@ function codeToElectronKey(code) {
 function formatDisplay(accel) {
   if (!accel) return 'Не задано';
   return accel
-    .replace(/CommandOrControl/g, 'Ctrl')
+    .replace(/CommandOrControl|Control/g, 'Ctrl')
     .replace(/Super/g, 'Win')
     .replace(/num([0-9])/g, 'Num $1')
     .replace(/\+/g, ' + ');
 }
 
 let shortcutState = { shortcuts: {}, statuses: {}, soundpadScope: 'personal' };
+let autoStartState = { openAtLogin: false, startMinimized: false, isPackaged: true };
 let recordingId = null;
 let activeTab = 'general';
+let applyActiveSettingsTab = null;
 let appVersion = '';
+let latestUpdateState = { phase: 'idle', version: null, percent: 0 };
+let latestUpdateText = '';
 let fallbackModalOpen = false;
 const scrollTimers = new WeakMap();
 
@@ -116,21 +120,17 @@ document.addEventListener('scroll', (event) => {
   }, 750));
 }, true);
 
-// Block hardcoded web M/V/C shortcuts + support Ctrl+K / Cmd+K for Settings
+// Block hardcoded web M/V/C shortcuts (Ctrl+K is handled in main process via before-input-event)
 window.addEventListener('keydown', (event) => {
   if (recordingId) return;
 
-  // Ctrl+K / Cmd+K toggles unified Settings modal
-  const isK = event.code === 'KeyK' || (event.key || '').toLowerCase() === 'k' || (event.key || '').toLowerCase() === 'л';
-  if (isK && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
-    event.preventDefault();
-    event.stopPropagation();
-    event.stopImmediatePropagation();
-    toggleUnifiedSettings('general');
+  if (isSettingsOpen()) {
+    if (event.code === 'Escape' && fallbackModalOpen) {
+      event.preventDefault();
+      closeFallbackModal();
+    }
     return;
   }
-
-  if (isSettingsOpen()) return;
   const target = event.target;
   if (target instanceof HTMLElement && (
     target.isContentEditable ||
@@ -243,8 +243,6 @@ function buildHotkeysPane(container, onRerender) {
   actionsBar.className = 'ehm-actions';
   actionsBar.innerHTML = `
     <button type="button" class="ehm-btn ehm-btn-ghost" data-act="reset">Сбросить хоткеи</button>
-    <button type="button" class="ehm-btn ehm-btn-ghost" data-act="update">Проверить обновления</button>
-    <span class="ehm-hint" data-act="ver">Echo ${appVersion ? 'v' + appVersion : ''}</span>
   `;
   actionsBar.querySelector('[data-act="reset"]').addEventListener('click', async (e) => {
     e.stopPropagation();
@@ -253,16 +251,135 @@ function buildHotkeysPane(container, onRerender) {
     syncButtonTooltips();
     onRerender();
   });
-  const updBtn = actionsBar.querySelector('[data-act="update"]');
+  container.appendChild(actionsBar);
+}
+
+function renderUpdateFooterElement(footer) {
+  if (!footer) return;
+  const btn = footer.querySelector('[data-act="update"]');
+  const statusEl = footer.querySelector('[data-act="ver"]');
+  if (!btn || !statusEl) return;
+
+  const phase = latestUpdateState?.phase || 'idle';
+  btn.classList.remove('esm-update-highlight');
+
+  if (phase === 'checking') {
+    btn.disabled = true;
+    btn.textContent = 'Проверяем…';
+  } else if (phase === 'available') {
+    btn.disabled = false;
+    btn.classList.add('esm-update-highlight');
+    btn.textContent = `Скачать v${latestUpdateState.version || ''}`;
+  } else if (phase === 'downloading') {
+    btn.disabled = true;
+    btn.textContent = `Загрузка ${Math.round(latestUpdateState.percent || 0)}%`;
+  } else if (phase === 'downloaded') {
+    btn.disabled = false;
+    btn.classList.add('esm-update-highlight');
+    btn.textContent = 'Перезапустить и обновить';
+  } else {
+    btn.disabled = false;
+    btn.textContent = 'Проверить обновления';
+  }
+
+  statusEl.textContent = latestUpdateText || (appVersion ? `Echo v${appVersion}` : 'Echo');
+}
+
+function syncAllUpdateFooters() {
+  document.querySelectorAll('.esm-footer').forEach(renderUpdateFooterElement);
+}
+
+function buildSettingsFooter() {
+  const footer = document.createElement('div');
+  footer.className = 'esm-footer';
+  footer.innerHTML = `
+    <button type="button" class="ehm-btn ehm-btn-ghost" data-act="update">Проверить обновления</button>
+    <span class="ehm-hint" data-act="ver">Echo ${appVersion ? 'v' + appVersion : ''}</span>
+  `;
+  const updBtn = footer.querySelector('[data-act="update"]');
   updBtn.addEventListener('click', async (e) => {
+    e.preventDefault();
     e.stopPropagation();
+    const phase = latestUpdateState?.phase || 'idle';
+    if (phase === 'available' || phase === 'downloaded') {
+      ipcRenderer.send('desktop:update-action');
+      return;
+    }
     updBtn.disabled = true;
     updBtn.textContent = 'Проверяем…';
-    await ipcRenderer.invoke('updater:check');
-    updBtn.disabled = false;
-    updBtn.textContent = 'Проверить обновления';
+    try {
+      await ipcRenderer.invoke('updater:check');
+    } finally {
+      renderUpdateFooterElement(footer);
+    }
   });
-  container.appendChild(actionsBar);
+  renderUpdateFooterElement(footer);
+  return footer;
+}
+
+function renderAutoStartSection(section) {
+  if (!section) return;
+  const openToggle = section.querySelector('[data-autostart="openAtLogin"]');
+  const minToggle = section.querySelector('[data-autostart="startMinimized"]');
+  const minRow = section.querySelector('[data-autostart-row="startMinimized"]');
+  if (openToggle) openToggle.checked = Boolean(autoStartState.openAtLogin);
+  if (minToggle) {
+    minToggle.checked = Boolean(autoStartState.startMinimized);
+    minToggle.disabled = !autoStartState.openAtLogin;
+  }
+  if (minRow) {
+    minRow.classList.toggle('disabled', !autoStartState.openAtLogin);
+  }
+}
+
+function syncAllAutoStartSections() {
+  document.querySelectorAll('.esm-autostart-sec').forEach(renderAutoStartSection);
+}
+
+function buildAutoStartSection() {
+  const sec = document.createElement('div');
+  sec.className = 'esm-autostart-sec';
+  sec.innerHTML = `
+    <div class="ehm-sec"><span class="ehm-sec-title">Приложение</span></div>
+    <label class="ehm-row esm-toggle-row">
+      <div class="ehm-info">
+        <div class="ehm-title">Запускать при включении ПК</div>
+        <div class="ehm-desc">Автоматически открывать Echo после входа в Windows</div>
+      </div>
+      <span class="esm-switch">
+        <input type="checkbox" data-autostart="openAtLogin" />
+        <span class="esm-slider"></span>
+      </span>
+    </label>
+    <label class="ehm-row esm-toggle-row" data-autostart-row="startMinimized">
+      <div class="ehm-info">
+        <div class="ehm-title">Запускать свёрнутым в трей</div>
+        <div class="ehm-desc">Скрывать окно в область уведомлений при автозапуске</div>
+      </div>
+      <span class="esm-switch">
+        <input type="checkbox" data-autostart="startMinimized" />
+        <span class="esm-slider"></span>
+      </span>
+    </label>
+  `;
+
+  const openInput = sec.querySelector('[data-autostart="openAtLogin"]');
+  const minInput = sec.querySelector('[data-autostart="startMinimized"]');
+
+  openInput.addEventListener('change', async (e) => {
+    e.stopPropagation();
+    autoStartState = await ipcRenderer.invoke('autostart:set', { openAtLogin: openInput.checked });
+    syncAllAutoStartSections();
+  });
+
+  minInput.addEventListener('change', async (e) => {
+    e.stopPropagation();
+    autoStartState = await ipcRenderer.invoke('autostart:set', { startMinimized: minInput.checked });
+    syncAllAutoStartSections();
+  });
+
+  renderAutoStartSection(sec);
+  return sec;
 }
 
 let activeHotkeysRerender = null;
@@ -306,21 +423,68 @@ window.addEventListener('keydown', async (event) => {
   if (activeHotkeysRerender) activeHotkeysRerender();
 }, true);
 
-function toggleUnifiedSettings(preferredTab = 'general') {
+function closeDeviceSettingsModal() {
+  stopRecording();
+  const panel = document.querySelector('[data-echo-settings-modal="true"]');
+  const backdrop = document.getElementById('echo-settings-backdrop');
+
+  // Primary: Radix DismissableLayer closes cleanly on Escape keydown
+  const escOpts = {
+    key: 'Escape',
+    code: 'Escape',
+    keyCode: 27,
+    which: 27,
+    bubbles: true,
+    cancelable: true,
+  };
+  (panel || document).dispatchEvent(new KeyboardEvent('keydown', escOpts));
+
+  // Fallback: if Radix popover is still mounted, trigger outside pointerdown / trigger button
+  setTimeout(() => {
+    const stillOpen = document.querySelector('[data-echo-settings-modal="true"]');
+    if (!stillOpen) {
+      if (backdrop) backdrop.classList.remove('open');
+      return;
+    }
+    document.body.dispatchEvent(new PointerEvent('pointerdown', {
+      bubbles: true,
+      cancelable: true,
+      pointerType: 'mouse',
+      isPrimary: true,
+    }));
+    const gearBtn = document.querySelector('button[aria-label="Настройки звонка"]');
+    if (gearBtn && gearBtn.getAttribute('data-state') === 'open') {
+      gearBtn.click();
+    }
+  }, 30);
+}
+
+function openUnifiedSettings(preferredTab = 'general') {
   activeTab = preferredTab;
+  if (isSettingsOpen()) {
+    if (!fallbackModalOpen && applyActiveSettingsTab) {
+      applyActiveSettingsTab(preferredTab);
+    }
+    return;
+  }
   const gearBtn = document.querySelector('button[aria-label="Настройки звонка"]');
   if (gearBtn && !gearBtn.disabled) {
     gearBtn.click();
     return;
   }
-  // Fallback when not in a room (e.g. login screen): open standalone blurred modal
-  const fb = document.getElementById('echo-fallback-modal');
-  if (!fb) return;
-  if (fallbackModalOpen) {
-    closeFallbackModal();
-  } else {
-    void openFallbackModal();
+  void openFallbackModal();
+}
+
+function toggleUnifiedSettings(preferredTab = 'general') {
+  if (isSettingsOpen()) {
+    if (fallbackModalOpen) {
+      closeFallbackModal();
+    } else {
+      closeDeviceSettingsModal();
+    }
+    return;
   }
+  openUnifiedSettings(preferredTab);
 }
 
 function closeFallbackModal() {
@@ -331,12 +495,20 @@ function closeFallbackModal() {
 }
 
 async function openFallbackModal() {
-  shortcutState = await ipcRenderer.invoke('shortcuts:get');
+  const [st, as] = await Promise.all([
+    ipcRenderer.invoke('shortcuts:get'),
+    ipcRenderer.invoke('autostart:get'),
+  ]);
+  shortcutState = st;
+  autoStartState = as;
   const fb = document.getElementById('echo-fallback-modal');
   const body = document.getElementById('echo-fallback-body');
   if (!fb || !body) return;
   fallbackModalOpen = true;
-  const rerender = () => buildHotkeysPane(body, rerender);
+  const rerender = () => {
+    buildHotkeysPane(body, rerender);
+    body.prepend(buildAutoStartSection());
+  };
   activeHotkeysRerender = rerender;
   rerender();
   fb.classList.add('open');
@@ -360,6 +532,11 @@ function enhanceDeviceSettingsModal(panel) {
   const generalPane = document.createElement('div');
   generalPane.className = 'esm-pane';
   for (const node of originalNodes) generalPane.appendChild(node);
+  generalPane.appendChild(buildAutoStartSection());
+  void ipcRenderer.invoke('autostart:get').then((st) => {
+    autoStartState = st;
+    syncAllAutoStartSections();
+  }).catch(() => undefined);
 
   // Build unified modal header with tabs (Основные | Горячие клавиши) + close button
   const header = document.createElement('div');
@@ -397,6 +574,7 @@ function enhanceDeviceSettingsModal(panel) {
       stopRecording();
     }
   }
+  applyActiveSettingsTab = applyTab;
 
   header.querySelectorAll('.esm-tab').forEach((btn) => {
     btn.addEventListener('click', (e) => {
@@ -409,19 +587,20 @@ function enhanceDeviceSettingsModal(panel) {
   header.querySelector('.esm-close').addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    stopRecording();
-    const gearBtn = document.querySelector('button[aria-label="Настройки звонка"]');
-    if (gearBtn && gearBtn.getAttribute('data-state') === 'open') gearBtn.click();
+    closeDeviceSettingsModal();
   });
+
+  const footer = buildSettingsFooter();
 
   panel.appendChild(header);
   panel.appendChild(generalPane);
   panel.appendChild(hotkeysPane);
+  panel.appendChild(footer);
   applyTab(activeTab);
 }
 
 function mountDesktopOverlay() {
-  if (document.getElementById('echo-desktop-corner')) return;
+  if (document.getElementById('echo-settings-backdrop')) return;
 
   const style = document.createElement('style');
   style.id = 'echo-desktop-corner-style';
@@ -453,52 +632,6 @@ function mountDesktopOverlay() {
     }
     .echo-scrolling::-webkit-scrollbar-thumb:hover {
       background-color: rgba(255, 255, 255, 0.44);
-    }
-
-    /* Corner ChatGPT-style white Update pill (hidden unless update available) */
-    #echo-desktop-corner {
-      position: fixed;
-      top: 10px;
-      right: 14px;
-      z-index: 9980;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      pointer-events: none;
-    }
-    #echo-desktop-update-btn {
-      pointer-events: auto;
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      height: 30px;
-      padding: 0 13px;
-      border-radius: 9999px;
-      font-size: 12px;
-      font-weight: 600;
-      line-height: 1;
-      cursor: pointer;
-      background: #f5f5f5;
-      color: #09090b;
-      border: 1px solid #ffffff;
-      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
-      transition: background-color 140ms ease, transform 140ms ease;
-    }
-    #echo-desktop-update-btn:hover {
-      background: #ffffff;
-      transform: translateY(-0.5px);
-    }
-    #echo-desktop-update-btn[hidden] {
-      display: none;
-    }
-    #echo-desktop-corner svg {
-      width: 14px;
-      height: 14px;
-      flex: none;
-    }
-    body.echo-has-update .echo-call-header > div:last-child {
-      margin-right: 190px;
     }
 
     /* Dark blurred backdrop behind unified Settings Modal */
@@ -732,6 +865,99 @@ function mountDesktopOverlay() {
     .ehm-btn-ghost { background: #18181b; color: #d4d4d8; }
     .ehm-btn-ghost:hover { background: #27272a; }
     .ehm-hint { margin-left: auto; font-size: 11px; color: #71717a; }
+    .esm-autostart-sec {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid #232327;
+      user-select: none;
+    }
+    #echo-fallback-body .esm-autostart-sec {
+      margin-top: 0;
+      margin-bottom: 8px;
+      padding-top: 0;
+      border-top: 0;
+    }
+    .esm-toggle-row {
+      cursor: pointer;
+      transition: opacity 140ms ease, border-color 140ms ease;
+    }
+    .esm-toggle-row:hover:not(.disabled) {
+      border-color: #3f3f46;
+    }
+    .esm-toggle-row.disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .esm-switch {
+      position: relative;
+      display: inline-flex;
+      width: 40px;
+      height: 22px;
+      flex: none;
+    }
+    .esm-switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+      position: absolute;
+    }
+    .esm-slider {
+      position: absolute;
+      inset: 0;
+      border-radius: 999px;
+      background: #27272a;
+      border: 1px solid #3f3f46;
+      transition: background-color 150ms ease, border-color 150ms ease;
+    }
+    .esm-slider::before {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #a1a1aa;
+      transition: transform 150ms ease, background-color 150ms ease;
+    }
+    .esm-switch input:checked + .esm-slider {
+      background: #f4f4f5;
+      border-color: #f4f4f5;
+    }
+    .esm-switch input:checked + .esm-slider::before {
+      transform: translateX(18px);
+      background: #09090b;
+    }
+    .esm-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 18px;
+      border-top: 1px solid #232327;
+      background: #0c0c0e;
+      flex: none;
+    }
+    .esm-footer .ehm-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .esm-footer .ehm-btn:disabled {
+      opacity: 0.65;
+      cursor: default;
+    }
+    .esm-footer .esm-update-highlight {
+      background: #f4f4f5;
+      color: #09090b;
+      border-color: #f4f4f5;
+    }
+    .esm-footer .esm-update-highlight:hover {
+      background: #ffffff;
+    }
 
     /* Fallback modal (when on login screen before room loads) */
     #echo-fallback-modal {
@@ -760,24 +986,11 @@ function mountDesktopOverlay() {
   `;
   document.head.appendChild(style);
 
-  // Corner bar (ONLY white Update button when update is available)
-  const root = document.createElement('div');
-  root.id = 'echo-desktop-corner';
-  const updateBtn = document.createElement('button');
-  updateBtn.id = 'echo-desktop-update-btn';
-  updateBtn.type = 'button';
-  updateBtn.hidden = true;
-  updateBtn.addEventListener('click', () => ipcRenderer.send('desktop:update-action'));
-  root.appendChild(updateBtn);
-  document.body.appendChild(root);
-
   // Blurred backdrop for Echo's DeviceSettings modal
   const settingsBackdrop = document.createElement('div');
   settingsBackdrop.id = 'echo-settings-backdrop';
   settingsBackdrop.addEventListener('click', () => {
-    stopRecording();
-    const gearBtn = document.querySelector('button[aria-label="Настройки звонка"]');
-    if (gearBtn && gearBtn.getAttribute('data-state') === 'open') gearBtn.click();
+    closeDeviceSettingsModal();
   });
   document.body.appendChild(settingsBackdrop);
 
@@ -800,42 +1013,51 @@ function mountDesktopOverlay() {
     if (e.target === fallbackModal) closeFallbackModal();
   });
   fallbackModal.querySelector('#echo-fallback-close').addEventListener('click', closeFallbackModal);
+  fallbackModal.querySelector('#echo-fallback-card').appendChild(buildSettingsFooter());
   document.body.appendChild(fallbackModal);
 
-  const downloadSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>`;
-  const restartSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>`;
-
-  function applyUpdateState(state) {
-    if (!state || state.phase === 'idle' || state.phase === 'checking' || state.phase === 'up-to-date') {
-      updateBtn.hidden = true;
-      document.body.classList.remove('echo-has-update');
-      return;
-    }
-    updateBtn.hidden = false;
-    document.body.classList.add('echo-has-update');
-    if (state.phase === 'available') {
-      updateBtn.disabled = false;
-      updateBtn.innerHTML = `${downloadSvg}<span>Обновить · v${state.version || ''}</span>`;
-    } else if (state.phase === 'downloading') {
-      updateBtn.disabled = true;
-      const pct = Math.round(state.percent || 0);
-      updateBtn.innerHTML = `${downloadSvg}<span>Загрузка ${pct}%</span>`;
-    } else if (state.phase === 'downloaded') {
-      updateBtn.disabled = false;
-      updateBtn.innerHTML = `${restartSvg}<span>Перезапустить Echo</span>`;
-    }
-  }
-
-  ipcRenderer.on('desktop:update-state', (_event, state) => applyUpdateState(state));
   ipcRenderer.on('desktop:open-settings-modal', (_event, tab) => {
+    openUnifiedSettings(tab || 'general');
+  });
+  ipcRenderer.on('desktop:toggle-settings-modal', (_event, tab) => {
     toggleUnifiedSettings(tab || 'general');
   });
+  ipcRenderer.on('desktop:update-state', (_event, state) => {
+    latestUpdateState = state || { phase: 'idle', version: null, percent: 0 };
+    syncAllUpdateFooters();
+  });
+  ipcRenderer.on('autostart:state', (_event, st) => {
+    if (st) {
+      autoStartState = st;
+      syncAllAutoStartSections();
+    }
+  });
+  ipcRenderer.on('updater:status', (_event, payload) => {
+    if (payload?.text) {
+      latestUpdateText = payload.text;
+      syncAllUpdateFooters();
+    }
+  });
 
-  void ipcRenderer.invoke('app:version').then((v) => { appVersion = v; }).catch(() => undefined);
-  void ipcRenderer.invoke('desktop:get-update-state').then(applyUpdateState).catch(() => undefined);
+  void ipcRenderer.invoke('app:version').then((v) => {
+    appVersion = v;
+    syncAllUpdateFooters();
+  }).catch(() => undefined);
+  void ipcRenderer.invoke('desktop:get-update-state').then((st) => {
+    if (st) {
+      latestUpdateState = st;
+      syncAllUpdateFooters();
+    }
+  }).catch(() => undefined);
   void ipcRenderer.invoke('shortcuts:get').then((st) => {
     shortcutState = st;
     syncButtonTooltips();
+  }).catch(() => undefined);
+  void ipcRenderer.invoke('autostart:get').then((st) => {
+    if (st) {
+      autoStartState = st;
+      syncAllAutoStartSections();
+    }
   }).catch(() => undefined);
 
   // Observe DOM: enhance DeviceSettings into blurred modal & sync tooltips
@@ -852,6 +1074,7 @@ function mountDesktopOverlay() {
       }
     }
     if (!hasOpenSettings) {
+      applyActiveSettingsTab = null;
       settingsBackdrop.classList.remove('open');
       if (!fallbackModalOpen && recordingId) stopRecording();
     }

@@ -276,7 +276,7 @@
     function formatDisplay(accel) {
       if (!accel) return 'Не задано';
       return accel
-        .replace(/CommandOrControl/g, 'Ctrl')
+        .replace(/CommandOrControl|Control/g, 'Ctrl')
         .replace(/Super/g, 'Win')
         .replace(/num([0-9])/g, 'Num $1')
         .replace(/\+/g, ' + ');

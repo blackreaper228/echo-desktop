@@ -1,6 +1,7 @@
 const {
   app,
   BrowserWindow,
+  WebContentsView,
   Tray,
   Menu,
   dialog,
@@ -18,6 +19,7 @@ const fs = require('node:fs');
 const ECHO_URL = 'https://echo.zaum.xyz/v2';
 const ECHO_ORIGIN = 'https://echo.zaum.xyz';
 const SESSION_PARTITION = 'persist:echo';
+const TITLEBAR_HEIGHT = 36;
 
 const DEFAULT_SHORTCUTS = {
   toggleMic: 'Control+Shift+M',
@@ -35,6 +37,8 @@ const DEFAULT_SHORTCUTS = {
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 let mainWindow = null;
+let echoView = null;
+let isHtmlFullscreen = false;
 let pickerWindow = null;
 let shortcutsWindow = null;
 let tray = null;
@@ -104,18 +108,43 @@ function getTrayIcon() {
   return img.resize({ width: 16, height: 16 });
 }
 
+function getEchoWebContents() {
+  if (!echoView || echoView.webContents.isDestroyed()) return null;
+  return echoView.webContents;
+}
+
+function syncEchoViewBounds() {
+  if (!mainWindow || mainWindow.isDestroyed() || !echoView) return;
+  const [width, height] = mainWindow.getContentSize();
+  if (isHtmlFullscreen || mainWindow.isFullScreen()) {
+    echoView.setBounds({ x: 0, y: 0, width, height });
+  } else {
+    echoView.setBounds({
+      x: 0,
+      y: TITLEBAR_HEIGHT,
+      width,
+      height: Math.max(0, height - TITLEBAR_HEIGHT),
+    });
+  }
+}
+
 function showMainWindow() {
   if (!mainWindow) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
+  getEchoWebContents()?.focus();
 }
 
 function setUpdateState(next, statusText) {
   updateState = { ...updateState, ...next };
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('desktop:update-state', updateState);
-    if (statusText) mainWindow.webContents.send('updater:status', { text: statusText });
+  }
+  const wc = getEchoWebContents();
+  if (wc) {
+    wc.send('desktop:update-state', updateState);
+    if (statusText) wc.send('updater:status', { text: statusText });
   }
   if (tray) tray.setToolTip(statusText ? `Echo — ${statusText}` : 'Echo');
 }
@@ -242,7 +271,8 @@ async function checkForUpdates(manual = false) {
 }
 
 function triggerEchoButton(shortcutKey) {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const wc = getEchoWebContents();
+  if (!wc) return;
   const labelMatch = shortcutKey === 'M' ? 'микрофон' : shortcutKey === 'V' ? 'звук' : 'клип';
   const script = `(() => {
     const btn = document.querySelector('button[data-echo-action="${shortcutKey}"]')
@@ -254,11 +284,12 @@ function triggerEchoButton(shortcutKey) {
     }
     return false;
   })();`;
-  void mainWindow.webContents.executeJavaScript(script, true).catch(() => undefined);
+  void wc.executeJavaScript(script, true).catch(() => undefined);
 }
 
 function triggerSoundpadSlot(slotNumber, scope) {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const wc = getEchoWebContents();
+  if (!wc) return;
   const safeScope = scope === 'room' ? 'room' : 'personal';
   const script = `(async () => {
     const trigger = document.querySelector('button[aria-label="Саундпад"]');
@@ -293,7 +324,7 @@ function triggerSoundpadSlot(slotNumber, scope) {
     }
     return true;
   })();`;
-  void mainWindow.webContents.executeJavaScript(script, true).catch(() => undefined);
+  void wc.executeJavaScript(script, true).catch(() => undefined);
 }
 
 function runAction(actionId) {
@@ -339,10 +370,36 @@ function registerGlobalShortcuts() {
 
 function openSettingsModal(tab = 'general') {
   showMainWindow();
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('desktop:open-settings-modal', tab);
-  }
+  const wc = getEchoWebContents();
+  if (wc) wc.send('desktop:open-settings-modal', tab);
 }
+
+function toggleSettingsModal(tab = 'general') {
+  showMainWindow();
+  const wc = getEchoWebContents();
+  if (wc) wc.send('desktop:toggle-settings-modal', tab);
+}
+
+ipcMain.on('window:minimize', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize();
+});
+
+ipcMain.on('window:toggle-maximize', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMaximized()) {
+    mainWindow.unmaximize();
+  } else {
+    mainWindow.maximize();
+  }
+});
+
+ipcMain.on('window:close', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
+});
+
+ipcMain.handle('window:is-maximized', () => {
+  return Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized());
+});
 
 ipcMain.handle('shortcuts:get', () => {
   const { shortcuts, soundpadScope } = loadSettings();
@@ -370,6 +427,50 @@ ipcMain.handle('shortcuts:reset', () => {
   isRecordingShortcuts = false;
   const statuses = registerGlobalShortcuts();
   return { shortcuts, soundpadScope: 'personal', statuses };
+});
+
+function notifyAutoStartState(settings) {
+  const wc = getEchoWebContents();
+  if (wc) {
+    wc.send('autostart:state', {
+      openAtLogin: Boolean(settings.openAtLogin),
+      startMinimized: Boolean(settings.startMinimized),
+      isPackaged: app.isPackaged,
+    });
+  }
+}
+
+ipcMain.handle('autostart:get', () => {
+  const { openAtLogin, startMinimized } = loadSettings();
+  return {
+    openAtLogin: Boolean(openAtLogin),
+    startMinimized: Boolean(startMinimized),
+    isPackaged: app.isPackaged,
+  };
+});
+
+ipcMain.handle('autostart:set', (_event, payload) => {
+  const current = loadSettings();
+  const next = {
+    ...current,
+    openAtLogin:
+      payload?.openAtLogin !== undefined
+        ? Boolean(payload.openAtLogin)
+        : Boolean(current.openAtLogin),
+    startMinimized:
+      payload?.startMinimized !== undefined
+        ? Boolean(payload.startMinimized)
+        : Boolean(current.startMinimized),
+  };
+  saveSettings(next);
+  applyAutoStart(next);
+  updateTrayMenu();
+  notifyAutoStartState(next);
+  return {
+    openAtLogin: Boolean(next.openAtLogin),
+    startMinimized: Boolean(next.startMinimized),
+    isPackaged: app.isPackaged,
+  };
 });
 
 ipcMain.handle('app:version', () => app.getVersion());
@@ -428,6 +529,7 @@ function updateTrayMenu() {
         saveSettings(next);
         applyAutoStart(next);
         updateTrayMenu();
+        notifyAutoStartState(next);
       },
     },
     {
@@ -440,13 +542,14 @@ function updateTrayMenu() {
         saveSettings(next);
         applyAutoStart(next);
         updateTrayMenu();
+        notifyAutoStartState(next);
       },
     },
     { type: 'separator' },
     {
       label: 'Перезагрузить комнату',
       click: () => {
-        if (mainWindow) mainWindow.loadURL(ECHO_URL);
+        getEchoWebContents()?.loadURL(ECHO_URL);
       },
     },
     {
@@ -618,6 +721,21 @@ function configureEchoSession() {
   });
 }
 
+function attachWindowShortcuts(wc) {
+  wc.on('before-input-event', (event, input) => {
+    if (isRecordingShortcuts) return;
+    if (input.type !== 'keyDown' || input.isAutoRepeat) return;
+    const isCtrl = input.control || input.meta;
+    if (isCtrl && !input.alt && !input.shift && input.code === 'KeyK') {
+      event.preventDefault();
+      toggleSettingsModal('general');
+    } else if (isCtrl && !input.alt && !input.shift && input.code === 'KeyR') {
+      event.preventDefault();
+      getEchoWebContents()?.loadURL(ECHO_URL);
+    }
+  });
+}
+
 function createMainWindow(startHidden) {
   mainWindow = new BrowserWindow({
     width: 1360,
@@ -628,7 +746,20 @@ function createMainWindow(startHidden) {
     backgroundColor: '#09090b',
     title: 'Echo',
     icon: getAppIconPath(),
+    frame: false,
     autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'titlebar-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  Menu.setApplicationMenu(null);
+  mainWindow.setMenuBarVisibility(false);
+
+  echoView = new WebContentsView({
     webPreferences: {
       partition: SESSION_PARTITION,
       preload: path.join(__dirname, 'main-preload.js'),
@@ -638,44 +769,52 @@ function createMainWindow(startHidden) {
     },
   });
 
-  const appMenu = Menu.buildFromTemplate([
-    {
-      label: 'Echo',
-      submenu: [
-        {
-          label: 'Настройки…',
-          accelerator: 'CommandOrControl+K',
-          click: () => openSettingsModal('general'),
-        },
-        {
-          label: 'Проверить обновления…',
-          click: () => void checkForUpdates(true),
-        },
-        {
-          label: 'Перезагрузить комнату',
-          accelerator: 'CommandOrControl+R',
-          click: () => mainWindow?.loadURL(ECHO_URL),
-        },
-        { type: 'separator' },
-        {
-          label: 'Свернуть в трей',
-          click: () => mainWindow?.hide(),
-        },
-        {
-          label: 'Выйти из Echo',
-          accelerator: 'Alt+F4',
-          click: () => {
-            isQuitting = true;
-            app.quit();
-          },
-        },
-      ],
-    },
-  ]);
-  Menu.setApplicationMenu(appMenu);
-  mainWindow.setMenuBarVisibility(false);
+  mainWindow.contentView.addChildView(echoView);
+  syncEchoViewBounds();
 
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+  const notifyMaximized = () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('window:maximized-change', mainWindow.isMaximized());
+    }
+    syncEchoViewBounds();
+  };
+
+  mainWindow.on('resize', syncEchoViewBounds);
+  mainWindow.on('show', syncEchoViewBounds);
+  mainWindow.once('ready-to-show', syncEchoViewBounds);
+  mainWindow.on('maximize', notifyMaximized);
+  mainWindow.on('unmaximize', notifyMaximized);
+  mainWindow.on('restore', notifyMaximized);
+  mainWindow.on('enter-full-screen', syncEchoViewBounds);
+  mainWindow.on('leave-full-screen', syncEchoViewBounds);
+
+  mainWindow.on('focus', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('window:focus-change', true);
+    }
+    getEchoWebContents()?.focus();
+  });
+
+  mainWindow.on('blur', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('window:focus-change', false);
+    }
+  });
+
+  attachWindowShortcuts(mainWindow.webContents);
+  attachWindowShortcuts(echoView.webContents);
+
+  echoView.webContents.on('enter-html-full-screen', () => {
+    isHtmlFullscreen = true;
+    syncEchoViewBounds();
+  });
+
+  echoView.webContents.on('leave-html-full-screen', () => {
+    isHtmlFullscreen = false;
+    syncEchoViewBounds();
+  });
+
+  echoView.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith(ECHO_ORIGIN)) {
       return { action: 'allow' };
     }
@@ -683,17 +822,17 @@ function createMainWindow(startHidden) {
     return { action: 'deny' };
   });
 
-  mainWindow.webContents.on('will-navigate', (event, url) => {
+  echoView.webContents.on('will-navigate', (event, url) => {
     if (!url.startsWith(ECHO_ORIGIN) && !url.startsWith('file://')) {
       event.preventDefault();
       void shell.openExternal(url);
     }
   });
 
-  mainWindow.webContents.on('did-fail-load', (_event, errorCode, _desc, validatedURL, isMainFrame) => {
+  echoView.webContents.on('did-fail-load', (_event, errorCode, _desc, validatedURL, isMainFrame) => {
     if (!isMainFrame || errorCode === -3) return;
     if (validatedURL && validatedURL.startsWith('file://')) return;
-    void mainWindow?.loadFile(path.join(__dirname, 'offline.html'));
+    void echoView?.webContents.loadFile(path.join(__dirname, 'offline.html'));
   });
 
   mainWindow.on('close', (event) => {
@@ -703,7 +842,8 @@ function createMainWindow(startHidden) {
     }
   });
 
-  void mainWindow.loadURL(ECHO_URL);
+  void mainWindow.loadFile(path.join(__dirname, 'titlebar.html'));
+  void echoView.webContents.loadURL(ECHO_URL);
 }
 
 const gotLock = app.requestSingleInstanceLock();
