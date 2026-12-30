@@ -423,6 +423,27 @@ window.addEventListener('keydown', async (event) => {
   if (activeHotkeysRerender) activeHotkeysRerender();
 }, true);
 
+function triggerRadixMenuButton(btn) {
+  if (!btn || btn.disabled) return;
+  // Radix DropdownMenuTrigger opens/toggles on pointerdown (button 0, ctrlKey false), NOT click
+  btn.dispatchEvent(new PointerEvent('pointerdown', {
+    bubbles: true,
+    cancelable: true,
+    button: 0,
+    buttons: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+    ctrlKey: false,
+  }));
+  btn.dispatchEvent(new MouseEvent('mousedown', {
+    bubbles: true,
+    cancelable: true,
+    button: 0,
+    buttons: 1,
+    ctrlKey: false,
+  }));
+}
+
 function closeDeviceSettingsModal() {
   stopRecording();
   const panel = document.querySelector('[data-echo-settings-modal="true"]');
@@ -439,7 +460,7 @@ function closeDeviceSettingsModal() {
   };
   (panel || document).dispatchEvent(new KeyboardEvent('keydown', escOpts));
 
-  // Fallback: if Radix popover is still mounted, trigger outside pointerdown / trigger button
+  // Fallback: if Radix menu is still mounted, trigger outside pointerdown / trigger button
   setTimeout(() => {
     const stillOpen = document.querySelector('[data-echo-settings-modal="true"]');
     if (!stillOpen) {
@@ -454,7 +475,7 @@ function closeDeviceSettingsModal() {
     }));
     const gearBtn = document.querySelector('button[aria-label="Настройки звонка"]');
     if (gearBtn && gearBtn.getAttribute('data-state') === 'open') {
-      gearBtn.click();
+      triggerRadixMenuButton(gearBtn);
     }
   }, 30);
 }
@@ -469,7 +490,21 @@ function openUnifiedSettings(preferredTab = 'general') {
   }
   const gearBtn = document.querySelector('button[aria-label="Настройки звонка"]');
   if (gearBtn && !gearBtn.disabled) {
-    gearBtn.click();
+    triggerRadixMenuButton(gearBtn);
+    // Fallback if button is a PopoverTrigger or needs keyboard Enter
+    setTimeout(() => {
+      if (!isSettingsOpen() && gearBtn.getAttribute('data-state') !== 'open') {
+        gearBtn.dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'Enter',
+          code: 'Enter',
+          bubbles: true,
+          cancelable: true,
+        }));
+      }
+      if (!isSettingsOpen() && gearBtn.getAttribute('data-state') !== 'open') {
+        gearBtn.click();
+      }
+    }, 35);
     return;
   }
   void openFallbackModal();

@@ -726,10 +726,13 @@ function attachWindowShortcuts(wc) {
     if (isRecordingShortcuts) return;
     if (input.type !== 'keyDown' || input.isAutoRepeat) return;
     const isCtrl = input.control || input.meta;
-    if (isCtrl && !input.alt && !input.shift && input.code === 'KeyK') {
+    const keyLower = (input.key || '').toLowerCase();
+    const isK = input.code === 'KeyK' || keyLower === 'k' || keyLower === 'л';
+    const isR = input.code === 'KeyR' || keyLower === 'r' || keyLower === 'к';
+    if (isCtrl && !input.alt && !input.shift && isK) {
       event.preventDefault();
       toggleSettingsModal('general');
-    } else if (isCtrl && !input.alt && !input.shift && input.code === 'KeyR') {
+    } else if (isCtrl && !input.alt && !input.shift && isR) {
       event.preventDefault();
       getEchoWebContents()?.loadURL(ECHO_URL);
     }
