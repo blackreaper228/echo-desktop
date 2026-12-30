@@ -179,7 +179,7 @@
     }
 
     function applyUpdateState(state) {
-      if (!state || state.phase === 'idle' || state.phase === 'checking' || state.phase === 'up-to-date') {
+      if (!state || state.phase === 'idle' || state.phase === 'checking' || state.phase === 'up-to-date' || state.phase === 'error' || state.phase === 'dev') {
         updateBtn.hidden = true;
         return;
       }
@@ -188,12 +188,15 @@
         updateBtn.disabled = false;
         updateBtn.innerHTML = `${DOWNLOAD_SVG}<span>Обновить · v${state.version || ''}</span>`;
       } else if (state.phase === 'downloading') {
-        updateBtn.disabled = true;
+        updateBtn.disabled = false;
         const pct = Math.round(state.percent || 0);
         updateBtn.innerHTML = `${DOWNLOAD_SVG}<span>Загрузка ${pct}%</span>`;
       } else if (state.phase === 'downloaded') {
         updateBtn.disabled = false;
         updateBtn.innerHTML = `${RESTART_SVG}<span>Перезапустить Echo</span>`;
+      } else if (state.phase === 'installing') {
+        updateBtn.disabled = true;
+        updateBtn.innerHTML = `${RESTART_SVG}<span>Установка…</span>`;
       }
     }
 

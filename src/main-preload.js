@@ -80,9 +80,10 @@ let recordingId = null;
 let activeTab = 'general';
 let applyActiveSettingsTab = null;
 let appVersion = '';
-let latestUpdateState = { phase: 'idle', version: null, percent: 0 };
+let latestUpdateState = { phase: 'idle', version: null, currentVersion: '', percent: 0, transferred: 0, total: 0, bytesPerSecond: 0, releaseNotes: '', error: null };
 let latestUpdateText = '';
 let fallbackModalOpen = false;
+let updateModalOpen = false;
 const scrollTimers = new WeakMap();
 const ACTION_META = {
   M: { selector: 'button[aria-label*="микрофон" i]', id: 'toggleMic', orig: 'M' },
@@ -193,6 +194,14 @@ document.addEventListener('scroll', (event) => {
 // Block hardcoded web M/V/C shortcuts (Ctrl+K is handled in main process via before-input-event)
 window.addEventListener('keydown', (event) => {
   if (recordingId) return;
+
+  if (updateModalOpen) {
+    if (event.code === 'Escape' && latestUpdateState?.phase !== 'installing') {
+      event.preventDefault();
+      closeUpdateModal();
+    }
+    return;
+  }
 
   if (isSettingsOpen()) {
     if (event.code === 'Escape' && fallbackModalOpen) {
@@ -341,12 +350,15 @@ function renderUpdateFooterElement(footer) {
     btn.classList.add('esm-update-highlight');
     btn.textContent = `Скачать v${latestUpdateState.version || ''}`;
   } else if (phase === 'downloading') {
-    btn.disabled = true;
+    btn.disabled = false;
     btn.textContent = `Загрузка ${Math.round(latestUpdateState.percent || 0)}%`;
   } else if (phase === 'downloaded') {
     btn.disabled = false;
     btn.classList.add('esm-update-highlight');
     btn.textContent = 'Перезапустить и обновить';
+  } else if (phase === 'installing') {
+    btn.disabled = true;
+    btn.textContent = 'Устанавливаем…';
   } else {
     btn.disabled = false;
     btn.textContent = 'Проверить обновления';
@@ -371,7 +383,7 @@ function buildSettingsFooter() {
     e.preventDefault();
     e.stopPropagation();
     const phase = latestUpdateState?.phase || 'idle';
-    if (phase === 'available' || phase === 'downloaded') {
+    if (phase === 'available' || phase === 'downloading' || phase === 'downloaded') {
       ipcRenderer.send('desktop:update-action');
       return;
     }
@@ -385,6 +397,178 @@ function buildSettingsFooter() {
   });
   renderUpdateFooterElement(footer);
   return footer;
+}
+
+function formatBytesMB(bytes) {
+  if (!bytes || bytes <= 0) return '0 МБ';
+  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
+}
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function closeUpdateModal() {
+  if (latestUpdateState?.phase === 'installing') return;
+  updateModalOpen = false;
+  const modal = document.getElementById('echo-update-modal');
+  if (modal) modal.classList.remove('open');
+}
+
+function renderUpdateModal() {
+  const modal = document.getElementById('echo-update-modal');
+  if (!modal) return;
+  const st = latestUpdateState || { phase: 'idle' };
+  const phase = st.phase || 'idle';
+  const curVer = st.currentVersion || appVersion || '';
+  const nextVer = st.version || '';
+
+  const badgeEl = modal.querySelector('#eum-badge');
+  const closeEl = modal.querySelector('#eum-close');
+  const bodyEl = modal.querySelector('#eum-body');
+  const actionsEl = modal.querySelector('#eum-actions');
+
+  if (badgeEl) {
+    if (nextVer && curVer) {
+      badgeEl.textContent = `v${curVer} → v${nextVer}`;
+    } else if (curVer) {
+      badgeEl.textContent = `v${curVer}`;
+    } else {
+      badgeEl.textContent = 'Echo';
+    }
+  }
+  if (closeEl) {
+    closeEl.hidden = phase === 'installing';
+  }
+
+  const checkSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>`;
+  const dlSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>`;
+  const errSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>`;
+  const notesHtml = st.releaseNotes
+    ? `<div class="eum-notes">${escapeHtml(st.releaseNotes)}</div>`
+    : '';
+
+  if (phase === 'checking') {
+    bodyEl.innerHTML = `
+      <div class="eum-icon eum-icon-spin"><span class="eum-spinner"></span></div>
+      <div class="eum-title">Проверяем обновления…</div>
+      <div class="eum-desc">Ищем новую версию Echo на сервере релизов.</div>
+    `;
+    actionsEl.innerHTML = `<button type="button" class="ehm-btn ehm-btn-ghost" data-eum="close">Скрыть</button>`;
+  } else if (phase === 'available') {
+    bodyEl.innerHTML = `
+      <div class="eum-icon eum-icon-accent">${dlSvg}</div>
+      <div class="eum-title">Доступен Echo v${escapeHtml(nextVer)}</div>
+      <div class="eum-desc">Обновление скачается в фоне и установится тихо, без системных окон Windows.</div>
+      ${notesHtml}
+    `;
+    actionsEl.innerHTML = `
+      <button type="button" class="ehm-btn ehm-btn-ghost" data-eum="close">Позже</button>
+      <button type="button" class="ehm-btn eum-btn-primary" data-eum="action">Скачать обновление</button>
+    `;
+  } else if (phase === 'downloading') {
+    const pct = Math.min(100, Math.max(0, Math.round(st.percent || 0)));
+    const statsParts = [];
+    if (st.total > 0) statsParts.push(`${formatBytesMB(st.transferred)} / ${formatBytesMB(st.total)}`);
+    if (st.bytesPerSecond > 0) statsParts.push(`${formatBytesMB(st.bytesPerSecond)}/с`);
+    const statsText = statsParts.join(' · ') || 'Подготовка загрузки…';
+    bodyEl.innerHTML = `
+      <div class="eum-icon eum-icon-accent">${dlSvg}</div>
+      <div class="eum-title">Загружаем Echo v${escapeHtml(nextVer)}</div>
+      <div class="eum-progress-wrap">
+        <div class="eum-progress-bar"><div class="eum-progress-fill" style="width:${pct}%"></div></div>
+        <div class="eum-progress-meta">
+          <span>${escapeHtml(statsText)}</span>
+          <span class="eum-pct">${pct}%</span>
+        </div>
+      </div>
+    `;
+    actionsEl.innerHTML = `<button type="button" class="ehm-btn ehm-btn-ghost" data-eum="close">Свернуть в фон</button>`;
+  } else if (phase === 'downloaded') {
+    bodyEl.innerHTML = `
+      <div class="eum-icon eum-icon-ok">${checkSvg}</div>
+      <div class="eum-title">Echo v${escapeHtml(nextVer)} готов к установке</div>
+      <div class="eum-desc">Приложение закроется на пару секунд, тихо обновится и запустится снова.</div>
+      ${notesHtml}
+    `;
+    actionsEl.innerHTML = `
+      <button type="button" class="ehm-btn ehm-btn-ghost" data-eum="close">Позже</button>
+      <button type="button" class="ehm-btn eum-btn-primary" data-eum="action">Установить и перезапустить</button>
+    `;
+  } else if (phase === 'installing') {
+    bodyEl.innerHTML = `
+      <div class="eum-icon eum-icon-spin"><span class="eum-spinner"></span></div>
+      <div class="eum-title">Устанавливаем Echo v${escapeHtml(nextVer)}…</div>
+      <div class="eum-desc">Применяем обновление и перезапускаем приложение.</div>
+    `;
+    actionsEl.innerHTML = '';
+  } else if (phase === 'up-to-date') {
+    bodyEl.innerHTML = `
+      <div class="eum-icon eum-icon-ok">${checkSvg}</div>
+      <div class="eum-title">Установлена последняя версия</div>
+      <div class="eum-desc">У вас актуальный Echo v${escapeHtml(curVer)}. Веб-интерфейс комнаты обновляется автоматически.</div>
+    `;
+    actionsEl.innerHTML = `<button type="button" class="ehm-btn eum-btn-primary" data-eum="close">Готово</button>`;
+  } else if (phase === 'dev') {
+    bodyEl.innerHTML = `
+      <div class="eum-icon eum-icon-accent">${dlSvg}</div>
+      <div class="eum-title">Режим разработки</div>
+      <div class="eum-desc">Автообновление работает в установленной версии Echo (.exe).</div>
+    `;
+    actionsEl.innerHTML = `<button type="button" class="ehm-btn eum-btn-primary" data-eum="close">Понятно</button>`;
+  } else if (phase === 'error') {
+    bodyEl.innerHTML = `
+      <div class="eum-icon eum-icon-err">${errSvg}</div>
+      <div class="eum-title">Не удалось обновить Echo</div>
+      <div class="eum-desc">${escapeHtml(st.error || 'Проверьте подключение к интернету и попробуйте снова.')}</div>
+    `;
+    actionsEl.innerHTML = `
+      <button type="button" class="ehm-btn ehm-btn-ghost" data-eum="close">Закрыть</button>
+      <button type="button" class="ehm-btn eum-btn-primary" data-eum="action">Повторить</button>
+    `;
+  } else {
+    bodyEl.innerHTML = `
+      <div class="eum-icon eum-icon-ok">${checkSvg}</div>
+      <div class="eum-title">Echo v${escapeHtml(curVer)}</div>
+      <div class="eum-desc">Нажмите кнопку ниже, чтобы проверить наличие новой версии.</div>
+    `;
+    actionsEl.innerHTML = `
+      <button type="button" class="ehm-btn ehm-btn-ghost" data-eum="close">Закрыть</button>
+      <button type="button" class="ehm-btn eum-btn-primary" data-eum="check">Проверить обновления</button>
+    `;
+  }
+
+  actionsEl.querySelectorAll('[data-eum="close"]').forEach((b) => {
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeUpdateModal();
+    });
+  });
+  actionsEl.querySelectorAll('[data-eum="action"]').forEach((b) => {
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      ipcRenderer.send('desktop:update-action');
+    });
+  });
+  actionsEl.querySelectorAll('[data-eum="check"]').forEach((b) => {
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void ipcRenderer.invoke('updater:check');
+    });
+  });
+}
+
+function openUpdateModal(state) {
+  if (state) latestUpdateState = state;
+  const modal = document.getElementById('echo-update-modal');
+  if (!modal) return;
+  updateModalOpen = true;
+  renderUpdateModal();
+  modal.classList.add('open');
 }
 
 function renderAutoStartSection(section) {
@@ -552,6 +736,14 @@ function closeDeviceSettingsModal() {
 
 function openUnifiedSettings(preferredTab = 'general') {
   activeTab = preferredTab;
+  if (updateModalOpen) {
+    if (event.code === 'Escape' && latestUpdateState?.phase !== 'installing') {
+      event.preventDefault();
+      closeUpdateModal();
+    }
+    return;
+  }
+
   if (isSettingsOpen()) {
     if (!fallbackModalOpen && applyActiveSettingsTab) {
       applyActiveSettingsTab(preferredTab);
@@ -581,6 +773,14 @@ function openUnifiedSettings(preferredTab = 'general') {
 }
 
 function toggleUnifiedSettings(preferredTab = 'general') {
+  if (updateModalOpen) {
+    if (event.code === 'Escape' && latestUpdateState?.phase !== 'installing') {
+      event.preventDefault();
+      closeUpdateModal();
+    }
+    return;
+  }
+
   if (isSettingsOpen()) {
     if (fallbackModalOpen) {
       closeFallbackModal();
@@ -1095,6 +1295,191 @@ function mountDesktopOverlay() {
       overflow: hidden;
       color: #f4f4f5;
     }
+
+    /* Custom Echo Updater Modal */
+    #echo-update-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 10040;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: rgba(0, 0, 0, 0.7);
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+      visibility: hidden;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 150ms ease, visibility 150ms ease;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    #echo-update-modal.open {
+      visibility: visible;
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      opacity: 1;
+      pointer-events: auto;
+    }
+    #echo-update-card {
+      width: min(440px, 100%);
+      background: #0c0c0e;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 20px;
+      box-shadow: 0 32px 90px rgba(0, 0, 0, 0.82);
+      overflow: hidden;
+      color: #f4f4f5;
+      display: flex;
+      flex-direction: column;
+    }
+    .eum-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 18px;
+      border-bottom: 1px solid #232327;
+    }
+    .eum-header-left {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 13.5px;
+      font-weight: 600;
+    }
+    .eum-badge {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      font-weight: 600;
+      color: #a1a1aa;
+      background: #141315;
+      border: 1px solid #28282b;
+      padding: 3px 8px;
+      border-radius: 999px;
+    }
+    .eum-body {
+      padding: 22px 22px 18px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 10px;
+    }
+    .eum-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #141315;
+      border: 1px solid #28282b;
+      color: #f4f4f5;
+      margin-bottom: 2px;
+    }
+    .eum-icon svg {
+      width: 20px;
+      height: 20px;
+    }
+    .eum-icon-ok {
+      background: rgba(16, 185, 129, 0.14);
+      border-color: rgba(52, 211, 153, 0.35);
+      color: #34d399;
+    }
+    .eum-icon-err {
+      background: rgba(239, 68, 68, 0.14);
+      border-color: rgba(248, 113, 113, 0.35);
+      color: #f87171;
+    }
+    .eum-spinner {
+      width: 20px;
+      height: 20px;
+      border: 2.2px solid rgba(255, 255, 255, 0.18);
+      border-top-color: #f4f4f5;
+      border-radius: 50%;
+      animation: eum-spin 750ms linear infinite;
+    }
+    @keyframes eum-spin {
+      to { transform: rotate(360deg); }
+    }
+    .eum-title {
+      font-size: 16px;
+      font-weight: 600;
+      color: #f4f4f5;
+    }
+    .eum-desc {
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: #a1a1aa;
+      max-width: 360px;
+    }
+    .eum-notes {
+      width: 100%;
+      max-height: 140px;
+      overflow-y: auto;
+      text-align: left;
+      white-space: pre-wrap;
+      font-size: 12px;
+      line-height: 1.5;
+      color: #d4d4d8;
+      background: #141315;
+      border: 1px solid #252529;
+      border-radius: 12px;
+      padding: 10px 12px;
+      margin-top: 4px;
+    }
+    .eum-progress-wrap {
+      width: 100%;
+      margin-top: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .eum-progress-bar {
+      width: 100%;
+      height: 7px;
+      border-radius: 999px;
+      background: #1c1c20;
+      border: 1px solid #28282b;
+      overflow: hidden;
+    }
+    .eum-progress-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: #f4f4f5;
+      transition: width 160ms ease;
+    }
+    .eum-progress-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: #a1a1aa;
+    }
+    .eum-pct {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-weight: 600;
+      color: #f4f4f5;
+    }
+    .eum-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      padding: 12px 18px 14px;
+      border-top: 1px solid #232327;
+      background: #0c0c0e;
+    }
+    .eum-actions:empty {
+      display: none;
+    }
+    .eum-btn-primary {
+      background: #f4f4f5;
+      color: #09090b;
+      border-color: #f4f4f5;
+    }
+    .eum-btn-primary:hover {
+      background: #ffffff;
+    }
   `;
   document.head.appendChild(style);
 
@@ -1128,11 +1513,36 @@ function mountDesktopOverlay() {
   fallbackModal.querySelector('#echo-fallback-card').appendChild(buildSettingsFooter());
   document.body.appendChild(fallbackModal);
 
+  // Custom Echo Update Modal (replaces all native Windows dialogs + shows download progress)
+  const updateModal = document.createElement('div');
+  updateModal.id = 'echo-update-modal';
+  updateModal.innerHTML = `
+    <div id="echo-update-card" role="dialog" aria-modal="true" aria-label="Обновление Echo">
+      <div class="eum-header">
+        <div class="eum-header-left">
+          <span>Обновление Echo</span>
+          <span class="eum-badge" id="eum-badge">Echo</span>
+        </div>
+        <button type="button" class="esm-close" id="eum-close" aria-label="Закрыть">×</button>
+      </div>
+      <div class="eum-body" id="eum-body"></div>
+      <div class="eum-actions" id="eum-actions"></div>
+    </div>
+  `;
+  updateModal.addEventListener('click', (e) => {
+    if (e.target === updateModal) closeUpdateModal();
+  });
+  updateModal.querySelector('#eum-close').addEventListener('click', closeUpdateModal);
+  document.body.appendChild(updateModal);
+
   ipcRenderer.on('desktop:open-settings-modal', (_event, tab) => {
     openUnifiedSettings(tab || 'general');
   });
   ipcRenderer.on('desktop:toggle-settings-modal', (_event, tab) => {
     toggleUnifiedSettings(tab || 'general');
+  });
+  ipcRenderer.on('desktop:open-update-modal', (_event, state) => {
+    openUpdateModal(state);
   });
   ipcRenderer.on('desktop:trigger-action', (_event, shortcutKey) => {
     const btn = getActionButton(shortcutKey);
@@ -1141,6 +1551,7 @@ function mountDesktopOverlay() {
   ipcRenderer.on('desktop:update-state', (_event, state) => {
     latestUpdateState = state || { phase: 'idle', version: null, percent: 0 };
     syncAllUpdateFooters();
+    if (updateModalOpen) renderUpdateModal();
   });
   ipcRenderer.on('autostart:state', (_event, st) => {
     if (st) {

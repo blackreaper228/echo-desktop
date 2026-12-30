@@ -48,7 +48,17 @@ let pendingPickerResolve = null;
 let shortcutStatuses = {};
 let isCheckingUpdate = false;
 let manualUpdateCheck = false;
-let updateState = { phase: 'idle', version: null, percent: 0 };
+let updateState = {
+  phase: 'idle',
+  version: null,
+  currentVersion: '',
+  percent: 0,
+  transferred: 0,
+  total: 0,
+  bytesPerSecond: 0,
+  releaseNotes: '',
+  error: null,
+};
 
 function getSettingsPath() {
   return path.join(app.getPath('userData'), 'settings.json');
@@ -136,8 +146,29 @@ function showMainWindow() {
   getEchoWebContents()?.focus();
 }
 
+function formatReleaseNotes(notes) {
+  if (!notes) return '';
+  if (typeof notes === 'string') {
+    return notes.replace(/<[^>]+>/g, '').trim();
+  }
+  if (Array.isArray(notes)) {
+    return notes
+      .map((entry) => (typeof entry === 'string' ? entry : entry?.note || ''))
+      .join('\n')
+      .replace(/<[^>]+>/g, '')
+      .trim();
+  }
+  return '';
+}
+
+function openUpdateModal() {
+  showMainWindow();
+  const wc = getEchoWebContents();
+  if (wc) wc.send('desktop:open-update-modal', updateState);
+}
+
 function setUpdateState(next, statusText) {
-  updateState = { ...updateState, ...next };
+  updateState = { ...updateState, currentVersion: app.getVersion(), ...next };
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('desktop:update-state', updateState);
   }
@@ -149,55 +180,74 @@ function setUpdateState(next, statusText) {
   if (tray) tray.setToolTip(statusText ? `Echo — ${statusText}` : 'Echo');
 }
 
+function installDownloadedUpdate() {
+  if (updateState.phase !== 'downloaded') return;
+  setUpdateState(
+    { phase: 'installing', percent: 100, error: null },
+    `Устанавливаем Echo v${updateState.version || ''}…`
+  );
+  openUpdateModal();
+  setTimeout(() => {
+    isQuitting = true;
+    // isSilent = true (no native NSIS wizard), isForceRunAfter = true (auto-relaunch Echo)
+    autoUpdater.quitAndInstall(true, true);
+  }, 450);
+}
+
 function setupAutoUpdater() {
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = true;
 
   autoUpdater.on('checking-for-update', () => {
-    setUpdateState({ phase: 'checking' }, 'Проверяем обновления…');
+    setUpdateState({ phase: 'checking', error: null }, 'Проверяем обновления…');
   });
 
   autoUpdater.on('update-available', (info) => {
     isCheckingUpdate = false;
     setUpdateState(
-      { phase: 'available', version: info.version, percent: 0 },
+      {
+        phase: 'available',
+        version: info.version,
+        percent: 0,
+        transferred: 0,
+        total: 0,
+        bytesPerSecond: 0,
+        releaseNotes: formatReleaseNotes(info.releaseNotes),
+        error: null,
+      },
       `Доступно обновление v${info.version}`
     );
     if (manualUpdateCheck) {
       manualUpdateCheck = false;
-      const parent = (shortcutsWindow && !shortcutsWindow.isDestroyed() ? shortcutsWindow : mainWindow) || undefined;
-      void dialog.showMessageBox(parent, {
-        type: 'info',
-        title: 'Доступно обновление Echo',
-        message: `Вышла новая версия Echo v${info.version}`,
-        detail: `Текущая версия: v${app.getVersion()}. Нажмите «Скачать» или белую кнопку обновления в правом верхнем углу.`,
-        buttons: ['Скачать сейчас', 'Позже'],
-        defaultId: 0,
-        cancelId: 1,
-      }).then(({ response }) => {
-        if (response === 0) startDownloadUpdate();
-      });
+      openUpdateModal();
     }
   });
 
   autoUpdater.on('update-not-available', () => {
     isCheckingUpdate = false;
-    setUpdateState({ phase: 'up-to-date', version: null, percent: 0 }, `Echo v${app.getVersion()} (актуальна)`);
+    setUpdateState(
+      { phase: 'up-to-date', version: null, percent: 0, error: null },
+      `Echo v${app.getVersion()} (актуальна)`
+    );
     if (manualUpdateCheck) {
       manualUpdateCheck = false;
-      const parent = (shortcutsWindow && !shortcutsWindow.isDestroyed() ? shortcutsWindow : mainWindow) || undefined;
-      void dialog.showMessageBox(parent, {
-        type: 'info',
-        title: 'Обновлений нет',
-        message: `У вас установлена последняя версия Echo (v${app.getVersion()})`,
-        detail: 'Изменения веб-интерфейса комнаты прилетают автоматически при перезагрузке.',
-      });
+      openUpdateModal();
     }
   });
 
   autoUpdater.on('download-progress', (progress) => {
     const pct = Math.round(progress.percent || 0);
-    setUpdateState({ phase: 'downloading', percent: pct }, `Загрузка обновления: ${pct}%`);
+    setUpdateState(
+      {
+        phase: 'downloading',
+        percent: pct,
+        transferred: Number(progress.transferred || 0),
+        total: Number(progress.total || 0),
+        bytesPerSecond: Number(progress.bytesPerSecond || 0),
+        error: null,
+      },
+      `Загрузка обновления: ${pct}%`
+    );
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setProgressBar(Math.min(1, Math.max(0, pct / 100)));
     }
@@ -206,7 +256,13 @@ function setupAutoUpdater() {
   autoUpdater.on('update-downloaded', (info) => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setProgressBar(-1);
     setUpdateState(
-      { phase: 'downloaded', version: info.version, percent: 100 },
+      {
+        phase: 'downloaded',
+        version: info.version,
+        percent: 100,
+        releaseNotes: formatReleaseNotes(info.releaseNotes) || updateState.releaseNotes,
+        error: null,
+      },
       `Echo v${info.version} готов к установке`
     );
   });
@@ -214,55 +270,57 @@ function setupAutoUpdater() {
   autoUpdater.on('error', (err) => {
     isCheckingUpdate = false;
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setProgressBar(-1);
-    setUpdateState({ phase: 'idle', percent: 0 }, `Echo v${app.getVersion()}`);
+    const errText = String(err?.message || err || 'Неизвестная ошибка');
     if (manualUpdateCheck) {
       manualUpdateCheck = false;
-      const parent = (shortcutsWindow && !shortcutsWindow.isDestroyed() ? shortcutsWindow : mainWindow) || undefined;
-      void dialog.showMessageBox(parent, {
-        type: 'error',
-        title: 'Не удалось проверить обновления',
-        message: 'Ошибка при проверке обновлений.',
-        detail: String(err?.message || err),
-      });
+      setUpdateState({ phase: 'error', percent: 0, error: errText }, `Echo v${app.getVersion()}`);
+      openUpdateModal();
+    } else {
+      setUpdateState({ phase: 'idle', percent: 0, error: null }, `Echo v${app.getVersion()}`);
     }
   });
 }
 
 function startDownloadUpdate() {
-  if (updateState.phase !== 'available') return;
-  setUpdateState({ phase: 'downloading', percent: 0 }, `Скачиваем v${updateState.version || ''}…`);
+  if (updateState.phase !== 'available' && updateState.phase !== 'error') return;
+  setUpdateState(
+    { phase: 'downloading', percent: 0, transferred: 0, total: 0, bytesPerSecond: 0, error: null },
+    `Скачиваем v${updateState.version || ''}…`
+  );
+  openUpdateModal();
   void autoUpdater.downloadUpdate().catch((err) => {
-    setUpdateState({ phase: 'available', percent: 0 }, `Echo v${app.getVersion()}`);
-    const parent = (shortcutsWindow && !shortcutsWindow.isDestroyed() ? shortcutsWindow : mainWindow) || undefined;
-    void dialog.showMessageBox(parent, {
-      type: 'error',
-      title: 'Ошибка загрузки обновления',
-      message: 'Не удалось скачать обновление.',
-      detail: String(err?.message || err),
-    });
+    const errText = String(err?.message || err || 'Не удалось скачать обновление');
+    setUpdateState({ phase: 'error', percent: 0, error: errText }, `Echo v${app.getVersion()}`);
+    openUpdateModal();
   });
 }
 
 async function checkForUpdates(manual = false) {
   if (!app.isPackaged) {
     if (manual) {
-      const parent = (shortcutsWindow && !shortcutsWindow.isDestroyed() ? shortcutsWindow : mainWindow) || undefined;
-      await dialog.showMessageBox(parent, {
-        type: 'info',
-        title: 'Режим разработки',
-        message: 'Поиск обновлений работает в установленном .exe приложении.',
-      });
+      setUpdateState({ phase: 'dev', error: null }, `Echo v${app.getVersion()} (dev)`);
+      openUpdateModal();
     }
     return;
   }
-  if (isCheckingUpdate || updateState.phase === 'downloading') return;
+  if (updateState.phase === 'downloading' || updateState.phase === 'installing') {
+    if (manual) openUpdateModal();
+    return;
+  }
   if (updateState.phase === 'downloaded') {
-    isQuitting = true;
-    autoUpdater.quitAndInstall(false, true);
+    if (manual) openUpdateModal();
+    return;
+  }
+  if (isCheckingUpdate) {
+    if (manual) openUpdateModal();
     return;
   }
   isCheckingUpdate = true;
   manualUpdateCheck = manual;
+  if (manual) {
+    setUpdateState({ phase: 'checking', error: null }, 'Проверяем обновления…');
+    openUpdateModal();
+  }
   try {
     await autoUpdater.checkForUpdates();
   } catch {
@@ -468,7 +526,10 @@ ipcMain.handle('updater:check', async () => {
   await checkForUpdates(true);
 });
 
-ipcMain.handle('desktop:get-update-state', () => updateState);
+ipcMain.handle('desktop:get-update-state', () => ({
+  ...updateState,
+  currentVersion: app.getVersion(),
+}));
 
 ipcMain.on('desktop:open-settings', () => {
   openSettingsModal('general');
@@ -488,9 +549,12 @@ ipcMain.on('desktop:deafen-state', (_event, payload) => {
 ipcMain.on('desktop:update-action', () => {
   if (updateState.phase === 'available') {
     startDownloadUpdate();
+  } else if (updateState.phase === 'downloading' || updateState.phase === 'installing') {
+    openUpdateModal();
   } else if (updateState.phase === 'downloaded') {
-    isQuitting = true;
-    autoUpdater.quitAndInstall(false, true);
+    installDownloadedUpdate();
+  } else if (updateState.phase === 'error') {
+    void checkForUpdates(true);
   }
 });
 
