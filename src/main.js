@@ -273,18 +273,7 @@ async function checkForUpdates(manual = false) {
 function triggerEchoButton(shortcutKey) {
   const wc = getEchoWebContents();
   if (!wc) return;
-  const labelMatch = shortcutKey === 'M' ? 'микрофон' : shortcutKey === 'V' ? 'звук' : 'клип';
-  const script = `(() => {
-    const btn = document.querySelector('button[data-echo-action="${shortcutKey}"]')
-      || document.querySelector('button[aria-keyshortcuts="${shortcutKey}"]')
-      || document.querySelector('button[aria-label*="${labelMatch}" i]');
-    if (btn && !btn.disabled) {
-      btn.click();
-      return true;
-    }
-    return false;
-  })();`;
-  void wc.executeJavaScript(script, true).catch(() => undefined);
+  wc.send('desktop:trigger-action', shortcutKey);
 }
 
 function triggerSoundpadSlot(slotNumber, scope) {
@@ -483,6 +472,17 @@ ipcMain.handle('desktop:get-update-state', () => updateState);
 
 ipcMain.on('desktop:open-settings', () => {
   openSettingsModal('general');
+});
+
+ipcMain.on('desktop:deafen-state', (_event, payload) => {
+  const deafened = Boolean(payload?.deafened);
+  const wc = getEchoWebContents();
+  if (wc) {
+    wc.setAudioMuted(deafened);
+  }
+  if (payload?.playSound && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('sound:deafen', deafened);
+  }
 });
 
 ipcMain.on('desktop:update-action', () => {
@@ -829,6 +829,12 @@ function createMainWindow(startHidden) {
     if (!url.startsWith(ECHO_ORIGIN) && !url.startsWith('file://')) {
       event.preventDefault();
       void shell.openExternal(url);
+    }
+  });
+
+  echoView.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) {
+      echoView?.webContents.setAudioMuted(false);
     }
   });
 

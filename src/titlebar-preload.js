@@ -10,4 +10,5 @@ contextBridge.exposeInMainWorld('echoTitlebar', {
   getUpdateState: () => ipcRenderer.invoke('desktop:get-update-state'),
   onUpdateState: (cb) => ipcRenderer.on('desktop:update-state', (_e, state) => cb(state)),
   triggerUpdateAction: () => ipcRenderer.send('desktop:update-action'),
+  onDeafenSound: (cb) => ipcRenderer.on('sound:deafen', (_e, deafened) => cb(Boolean(deafened))),
 });

@@ -84,29 +84,99 @@ let latestUpdateState = { phase: 'idle', version: null, percent: 0 };
 let latestUpdateText = '';
 let fallbackModalOpen = false;
 const scrollTimers = new WeakMap();
+const ACTION_META = {
+  M: { selector: 'button[aria-label*="микрофон" i]', id: 'toggleMic', orig: 'M' },
+  V: { selector: 'button[aria-label*="звук" i]', id: 'toggleDeafen', orig: 'V' },
+  C: { selector: 'button[aria-label*="клип" i]', id: 'saveClip', orig: 'C' },
+};
+const cachedActionBtns = { M: null, V: null, C: null };
+let deafenAttrObserver = null;
+let observedDeafenBtn = null;
+let lastKnownDeafened = null;
+let lastDeafenTriggerAt = 0;
 
 function isSettingsOpen() {
   return Boolean(document.querySelector('[data-echo-settings-modal="true"]')) || fallbackModalOpen;
 }
 
+function getActionButton(key) {
+  const cached = cachedActionBtns[key];
+  if (cached && cached.isConnected) return cached;
+  const meta = ACTION_META[key];
+  if (!meta) return null;
+  const btn = document.querySelector(`button[data-echo-action="${key}"]`)
+    || document.querySelector(meta.selector);
+  cachedActionBtns[key] = btn || null;
+  return cachedActionBtns[key];
+}
+
+function readDeafenedFromButton(btn) {
+  if (!btn) return false;
+  const pressed = btn.getAttribute('aria-pressed');
+  if (pressed === 'false') return true;
+  if (pressed === 'true') return false;
+  return btn.getAttribute('data-tone') === 'danger';
+}
+
+function attachDeafenObserver(btn) {
+  if (observedDeafenBtn === btn) return;
+  if (deafenAttrObserver) {
+    deafenAttrObserver.disconnect();
+    deafenAttrObserver = null;
+  }
+  observedDeafenBtn = btn;
+  if (!btn) {
+    if (lastKnownDeafened) {
+      lastKnownDeafened = false;
+      ipcRenderer.send('desktop:deafen-state', { deafened: false, playSound: false });
+    }
+    return;
+  }
+  const initial = readDeafenedFromButton(btn);
+  if (lastKnownDeafened !== initial) {
+    lastKnownDeafened = initial;
+    ipcRenderer.send('desktop:deafen-state', { deafened: initial, playSound: false });
+  }
+  deafenAttrObserver = new MutationObserver(() => {
+    const next = readDeafenedFromButton(btn);
+    if (next === lastKnownDeafened) return;
+    lastKnownDeafened = next;
+    const recentManual = (Date.now() - lastDeafenTriggerAt) < 350;
+    ipcRenderer.send('desktop:deafen-state', { deafened: next, playSound: !recentManual });
+  });
+  deafenAttrObserver.observe(btn, { attributes: true, attributeFilter: ['aria-pressed', 'data-tone'] });
+}
+
 function syncButtonTooltips() {
-  const map = [
-    { selector: 'button[aria-label*="микрофон" i]', id: 'toggleMic', orig: 'M' },
-    { selector: 'button[aria-label*="звук" i]', id: 'toggleDeafen', orig: 'V' },
-    { selector: 'button[aria-label*="клип" i]', id: 'saveClip', orig: 'C' },
-  ];
-  for (const item of map) {
-    const btn = document.querySelector(item.selector);
+  for (const key of ['M', 'V', 'C']) {
+    const meta = ACTION_META[key];
+    const btn = getActionButton(key);
+    if (key === 'V') attachDeafenObserver(btn);
     if (!btn) continue;
-    if (!btn.dataset.echoAction) btn.dataset.echoAction = item.orig;
-    const accel = shortcutState.shortcuts?.[item.id] || '';
+    if (btn.dataset.echoAction !== meta.orig) btn.dataset.echoAction = meta.orig;
+    const accel = shortcutState.shortcuts?.[meta.id] || '';
     if (accel) {
-      btn.setAttribute('aria-keyshortcuts', formatDisplay(accel));
-    } else {
+      const formatted = formatDisplay(accel);
+      if (btn.getAttribute('aria-keyshortcuts') !== formatted) {
+        btn.setAttribute('aria-keyshortcuts', formatted);
+      }
+    } else if (btn.hasAttribute('aria-keyshortcuts')) {
       btn.removeAttribute('aria-keyshortcuts');
     }
   }
 }
+
+// Instant deafen audio mute + distinct sound on click (both mouse clicks and hotkey clicks)
+document.addEventListener('click', (event) => {
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  const deafenBtn = target.closest('button[data-echo-action="V"], button[aria-label*="звук" i]');
+  if (!deafenBtn || deafenBtn.disabled) return;
+  const nextDeafened = !readDeafenedFromButton(deafenBtn);
+  lastKnownDeafened = nextDeafened;
+  lastDeafenTriggerAt = Date.now();
+  ipcRenderer.send('desktop:deafen-state', { deafened: nextDeafened, playSound: true });
+}, true);
 
 // Trackless custom scrollbar: reveal thumb ONLY while actively scrolling
 document.addEventListener('scroll', (event) => {
@@ -669,20 +739,24 @@ function mountDesktopOverlay() {
       background-color: rgba(255, 255, 255, 0.44);
     }
 
-    /* Dark blurred backdrop behind unified Settings Modal */
+    /* Dark blurred backdrop behind unified Settings Modal (blur disabled when hidden to avoid GPU cost) */
     #echo-settings-backdrop,
     #echo-fallback-modal {
       position: fixed;
       inset: 0;
       z-index: 9990;
       background: rgba(0, 0, 0, 0.66);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+      visibility: hidden;
       opacity: 0;
       pointer-events: none;
-      transition: opacity 160ms ease;
+      transition: opacity 140ms ease, visibility 140ms ease;
     }
     #echo-settings-backdrop.open {
+      visibility: visible;
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
       opacity: 1;
       pointer-events: auto;
     }
@@ -1003,6 +1077,9 @@ function mountDesktopOverlay() {
       z-index: 10000;
     }
     #echo-fallback-modal.open {
+      visibility: visible;
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
       opacity: 1;
       pointer-events: auto;
     }
@@ -1057,6 +1134,10 @@ function mountDesktopOverlay() {
   ipcRenderer.on('desktop:toggle-settings-modal', (_event, tab) => {
     toggleUnifiedSettings(tab || 'general');
   });
+  ipcRenderer.on('desktop:trigger-action', (_event, shortcutKey) => {
+    const btn = getActionButton(shortcutKey);
+    if (btn && !btn.disabled) btn.click();
+  });
   ipcRenderer.on('desktop:update-state', (_event, state) => {
     latestUpdateState = state || { phase: 'idle', version: null, percent: 0 };
     syncAllUpdateFooters();
@@ -1095,16 +1176,20 @@ function mountDesktopOverlay() {
     }
   }).catch(() => undefined);
 
-  // Observe DOM: enhance DeviceSettings into blurred modal & sync tooltips
-  const observer = new MutationObserver(() => {
-    syncButtonTooltips();
+  // Observe DOM (rAF-coalesced to avoid layout/query storms during live calls)
+  let domSyncScheduled = false;
+  function runDomSync() {
+    domSyncScheduled = false;
+    if (!cachedActionBtns.M?.isConnected || !cachedActionBtns.V?.isConnected || !cachedActionBtns.C?.isConnected) {
+      syncButtonTooltips();
+    }
     const panels = document.querySelectorAll('.echo-call-settings');
     let hasOpenSettings = false;
     for (const p of panels) {
-      if (p.textContent && p.textContent.includes('Параметры')) {
-        enhanceDeviceSettingsModal(p);
+      if (p.dataset.echoSettingsModal === 'true') {
         hasOpenSettings = true;
-      } else if (p.dataset.echoSettingsModal === 'true') {
+      } else if (p.textContent && p.textContent.includes('Параметры')) {
+        enhanceDeviceSettingsModal(p);
         hasOpenSettings = true;
       }
     }
@@ -1113,6 +1198,12 @@ function mountDesktopOverlay() {
       settingsBackdrop.classList.remove('open');
       if (!fallbackModalOpen && recordingId) stopRecording();
     }
+  }
+
+  const observer = new MutationObserver(() => {
+    if (domSyncScheduled) return;
+    domSyncScheduled = true;
+    requestAnimationFrame(runDomSync);
   });
   observer.observe(document.body, { childList: true, subtree: true });
 }
